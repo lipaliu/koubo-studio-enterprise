@@ -505,3 +505,117 @@ def ingest_recording_pipeline(
         "topicsCreated": len(inserted_topics),
         "digest": digest,
     }
+
+
+def summarize_and_extract_keypoints(
+    workspace_id: str,
+    raw_transcript: str,
+    title: str = "",
+    audio_rel_path: str = "",
+    duration_label: str = "",
+    asr_engine_used: str = "text_paste",
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    极简工作流第 3 框专用：对转写出的文字做「大白话总结 + 核心要点提炼」，快速返回并存入历史记录。
+    """
+    from datetime import datetime
+
+    ws = sanitize_workspace_id(workspace_id)
+    cleaned_raw = (raw_transcript or "").strip()
+    if len(cleaned_raw) < 15:
+        raise ValueError("文字内容过短（请先上传录音转文字，或输入至少 15 字的素材）")
+
+    cfg = cfg or get_model_settings()
+    sampled = _slice_transcript(cleaned_raw, max_chars=22000)
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    clean_title = (title or f"{date_str} 录音素材").strip()
+
+    system_prompt = """你是高效的录音内容总结与要点提炼助手。
+请阅读用户上传录音转化出的原始文字稿，用干净直白的大白话完成两件事，并严格输出单个 JSON 对象（不要输出任何额外说明）：
+
+1. `title`: 用 10–22 个字给这段录音起一个清晰标题（若原题已清晰可微调）。
+2. `summary`: 用 80–160 字大白话总结这段录音整体聊了什么、核心背景和最终结论是什么（保留关键数字，严禁公文套话）。
+3. `keypoints`: 提炼出 3–6 条最值得写成口播稿的核心要点（数组），每条包含：
+   - `title`: 一句话核心要点结论（14–32 字，一眼看懂核心观点或真事）
+   - `detail`: 该要点对应的录音具体事实、真实数字、案例或原话细节（35–100 字，后续写逐字稿时作为真实血肉）
+
+严格按以下 JSON 结构返回：
+{
+  "title": "简明录音主题",
+  "summary": "大白话总结全文核心内容...",
+  "keypoints": [
+    {
+      "title": "要点1一句话结论",
+      "detail": "录音里的具体数字、真实经过或鲜活原话细节"
+    }
+  ]
+}"""
+
+    user_prompt = f"""【原文件名/标题】{clean_title}
+
+【录音转写文字全文】
+{sampled}"""
+
+    raw_resp, model_used, elapsed_ms = call_llm(
+        cfg, system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.35, timeout=150
+    )
+    parsed = extract_json_block(raw_resp)
+    if not isinstance(parsed, dict):
+        raise RuntimeError("未能解析总结与要点结果，请重试")
+
+    final_title = (parsed.get("title") or clean_title).strip()[:80]
+    summary = (parsed.get("summary") or "").strip()
+    raw_kps = parsed.get("keypoints") if isinstance(parsed.get("keypoints"), list) else []
+    keypoints: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_kps, start=1):
+        if isinstance(item, dict) and (item.get("title") or "").strip():
+            keypoints.append(
+                {
+                    "id": f"kp_{idx}",
+                    "title": (item.get("title") or "").strip(),
+                    "detail": (item.get("detail") or "").strip(),
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            keypoints.append({"id": f"kp_{idx}", "title": item.strip(), "detail": ""})
+
+    if not keypoints and summary:
+        keypoints.append({"id": "kp_1", "title": summary[:42], "detail": summary})
+
+    char_count = len(re.sub(r"\s+", "", cleaned_raw))
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO recordings(
+                workspace_id, date, title, source_type, audio_rel_path, duration_label,
+                speaker_hint, raw_transcript, attributed_transcript, speakers_json,
+                summary, events_json, key_facts, char_count, asr_engine_used, created_at
+            ) VALUES(?, ?, ?, 'workflow', ?, ?, '', ?, '', '[]', ?, ?, '', ?, ?, ?)
+            """,
+            (
+                ws,
+                date_str,
+                final_title,
+                audio_rel_path,
+                duration_label,
+                cleaned_raw,
+                summary,
+                json.dumps(keypoints, ensure_ascii=False),
+                char_count,
+                asr_engine_used,
+                now_str(),
+            ),
+        )
+        recording_id = int(cur.lastrowid)
+
+    return {
+        "recordingId": recording_id,
+        "date": date_str,
+        "title": final_title,
+        "summary": summary,
+        "keypoints": keypoints,
+        "charCount": char_count,
+        "modelUsed": model_used,
+        "elapsedMs": elapsed_ms,
+    }

@@ -30,6 +30,7 @@ from server.ai_linter import lint_script
 from server.asr_engine import (
     ingest_recording_pipeline,
     rebuild_daily_digest,
+    summarize_and_extract_keypoints,
     transcribe_audio_smart,
 )
 from server.db import (
@@ -47,6 +48,7 @@ from server.seed_migration import ensure_workspace_starter_demo, seed_all_if_nee
 from server.skill_engine import (
     GENE_COLORS,
     build_fusion_writing_prompts,
+    build_workflow_verbatim_prompts,
     distill_new_skill_gene,
     export_gene_as_markdown,
     generate_broll_pack,
@@ -191,7 +193,50 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         try:
             ws = self._ws_id(qs)
-            ensure_workspace_starter_demo(ws)
+
+            if path == "/api/workflow/history":
+                with get_conn() as conn:
+                    rec_rows = conn.execute(
+                        """
+                        SELECT id, date, title, duration_label, raw_transcript, summary,
+                               events_json, char_count, asr_engine_used, created_at
+                        FROM recordings
+                        WHERE workspace_id = ?
+                        ORDER BY id DESC LIMIT 30
+                        """,
+                        (ws,),
+                    ).fetchall()
+                    recs = []
+                    for r in rec_rows:
+                        d = dict(r)
+                        try:
+                            ev = json.loads(d.get("events_json") or "[]")
+                        except Exception:
+                            ev = []
+                        keypoints = []
+                        for idx, item in enumerate(ev, start=1):
+                            if isinstance(item, dict) and item.get("title"):
+                                keypoints.append(
+                                    {
+                                        "id": item.get("id") or f"kp_{idx}",
+                                        "title": item["title"],
+                                        "detail": item.get("detail") or "",
+                                    }
+                                )
+                            elif isinstance(item, str) and item.strip():
+                                keypoints.append({"id": f"kp_{idx}", "title": item.strip(), "detail": ""})
+                        d["keypoints"] = keypoints
+                        recs.append(d)
+
+                    drafts = [
+                        serialize_draft_row(r)
+                        for r in conn.execute(
+                            "SELECT * FROM drafts WHERE workspace_id = ? ORDER BY id DESC LIMIT 40",
+                            (ws,),
+                        ).fetchall()
+                    ]
+                self._send_json(HTTPStatus.OK, {"ok": True, "recordings": recs, "drafts": drafts})
+                return
 
             if path == "/api/bootstrap":
                 cfg = get_model_settings()
@@ -325,6 +370,87 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         ws = self._ws_id()
 
         try:
+            # 0. Clean Box-to-Box Workflow Endpoints
+            if path == "/api/workflow/transcribe":
+                ctype = self.headers.get("Content-Type") or ""
+                raw_bytes = self._read_body_bytes(max_bytes=MAX_UPLOAD_BYTES)
+                _, files = parse_multipart_multi(ctype, raw_bytes)
+                if not files:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请上传至少一个录音或文本文件"})
+                    return
+
+                date_str = datetime.now().strftime("%Y-%m-%d")
+                audio_dir = workspace_private_dir(ws) / "audio"
+                segments_out: list[str] = []
+                file_infos: list[dict[str, Any]] = []
+                last_rel_path = ""
+                engines_used: list[str] = []
+                durations: list[str] = []
+
+                for idx, up in enumerate(files, start=1):
+                    orig_name = Path(up["filename"]).name
+                    safe_name = re.sub(r"[^\w.\-\u4e00-\u9fa5]+", "_", orig_name)
+                    saved_path = audio_dir / f"{date_str}_{int(datetime.now().timestamp())}_{idx}_{safe_name}"
+                    saved_path.write_bytes(up["bytes"])
+                    last_rel_path = str(saved_path.relative_to(PROJECT_ROOT))
+
+                    txt, dur_label, engine_used = transcribe_audio_smart(saved_path)
+                    if dur_label:
+                        durations.append(dur_label)
+                    if engine_used and engine_used not in engines_used:
+                        engines_used.append(engine_used)
+                    file_infos.append(
+                        {
+                            "name": orig_name,
+                            "duration": dur_label,
+                            "engine": engine_used,
+                            "chars": len(re.sub(r"\s+", "", txt)),
+                        }
+                    )
+                    if len(files) > 1:
+                        segments_out.append(f"【录音 {idx}：{orig_name}】\n{txt.strip()}")
+                    else:
+                        segments_out.append(txt.strip())
+
+                combined_txt = "\n\n".join(s for s in segments_out if s).strip()
+                title_guess = (
+                    Path(files[0]["filename"]).stem
+                    if len(files) == 1
+                    else f"{Path(files[0]['filename']).stem} 等 {len(files)} 段录音"
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "title": title_guess,
+                        "transcript": combined_txt,
+                        "charCount": len(re.sub(r"\s+", "", combined_txt)),
+                        "durationLabel": " + ".join(durations),
+                        "asrEngine": ",".join(engines_used) or "auto",
+                        "audioRelPath": last_rel_path,
+                        "files": file_infos,
+                    },
+                )
+                return
+
+            if path == "/api/workflow/summarize":
+                body = self._read_json()
+                res = summarize_and_extract_keypoints(
+                    workspace_id=ws,
+                    raw_transcript=body.get("transcript") or "",
+                    title=body.get("title") or "",
+                    audio_rel_path=body.get("audioRelPath") or "",
+                    duration_label=body.get("durationLabel") or "",
+                    asr_engine_used=body.get("asrEngine") or "text_paste",
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
+                return
+
+            if path == "/api/workflow/generate-stream":
+                body = self._read_json()
+                self._handle_stream_workflow_draft(ws, body)
+                return
+
             # 1. Recording & Text Ingestion
             if path == "/api/ingest/text":
                 body = self._read_json()
@@ -984,6 +1110,127 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 saved = conn.execute("SELECT * FROM drafts WHERE id = ?", (cur.lastrowid,)).fetchone()
 
             emit_sse("done", {"draft": serialize_draft_row(saved), "lint": lint_res})
+        except Exception as e:
+            traceback.print_exc()
+            emit_sse("error", {"error": str(e)})
+
+    def _handle_stream_workflow_draft(self, ws: str, body: dict[str, Any]) -> None:
+        gene_ids = body.get("geneIds") or []
+        inline_skill_text = (body.get("inlineSkillText") or "").strip()
+        title = (body.get("title") or "口播逐字稿").strip()
+        summary = (body.get("summary") or "").strip()
+        selected_points = body.get("selectedPoints") if isinstance(body.get("selectedPoints"), list) else []
+        raw_transcript = (body.get("transcript") or "").strip()
+        user_note = (body.get("userNote") or "").strip()
+        revise_prev = (body.get("revisePreviousText") or "").strip()
+        revise_inst = (body.get("reviseInstruction") or "").strip()
+
+        cfg = get_model_settings()
+        active_base = resolve_active_base_skills(None)
+        implanted_genes = get_genes_by_ids(ws, gene_ids)
+
+        sys_p, usr_p, extra_taboos, gene_label = build_workflow_verbatim_prompts(
+            active_base_skills=active_base,
+            implanted_genes=implanted_genes,
+            inline_skill_text=inline_skill_text,
+            title=title,
+            summary=summary,
+            selected_points=selected_points,
+            raw_transcript=raw_transcript,
+            user_note=user_note,
+            revise_prev=revise_prev,
+            revise_inst=revise_inst,
+        )
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def emit_sse(ev: str, obj: dict[str, Any]) -> None:
+            self.wfile.write(f"event: {ev}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            emit_sse("stage", {"stage": "generating", "message": f"正在按【{gene_label}】生成逐字稿…"})
+            gen = stream_llm(cfg, system_prompt=sys_p, user_prompt=usr_p)
+            chunks: list[str] = []
+            model_used = cfg.get("model", "")
+            elapsed_ms = 0
+            while True:
+                try:
+                    delta = next(gen)
+                    chunks.append(delta)
+                    emit_sse("delta", {"text": delta})
+                except StopIteration as stop:
+                    if stop.value:
+                        _, model_used, elapsed_ms = stop.value
+                    break
+
+            _, body_clean = parse_generated_draft_output("".join(chunks))
+            body_clean = mechanical_punct_cleanup(body_clean)
+            lint_res = lint_script(body_clean, extra_taboos=extra_taboos)
+
+            auto_refined = 0
+            refine_log = ""
+            if lint_res["hardCount"] > 0:
+                emit_sse("stage", {"stage": "polishing", "message": "正在做自然口语顺滑润色…"})
+                refined_body, rlog = surgical_de_ai_refine(
+                    body_text=body_clean,
+                    hard_hits=lint_res["hard"],
+                    gene_label=gene_label,
+                    cfg=cfg,
+                )
+                new_lint = lint_script(refined_body, extra_taboos=extra_taboos)
+                if new_lint["hardCount"] <= lint_res["hardCount"]:
+                    body_clean = refined_body
+                    lint_res = new_lint
+                    auto_refined = 1
+                    refine_log = rlog
+
+            date_str = datetime.now().strftime("%Y-%m-%d")
+            with get_conn() as conn:
+                vrow = conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND title = ?",
+                    (ws, title),
+                ).fetchone()
+                version = int(vrow["mv"] or 0) + 1
+                cur = conn.execute(
+                    """
+                    INSERT INTO drafts(
+                        workspace_id, topic_id, date, duty, title, version,
+                        gene_label, gene_ids_json, alt_hooks_json, body_text,
+                        char_count, est_seconds, lint_hard_json, lint_warn_json,
+                        auto_refined, refine_log, broll_pack_md, user_note,
+                        revise_instruction, model_used, elapsed_ms, created_at
+                    ) VALUES(?, NULL, ?, '逐字稿', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ws,
+                        date_str,
+                        title,
+                        version,
+                        gene_label,
+                        json.dumps([g["id"] for g in implanted_genes], ensure_ascii=False),
+                        body_clean,
+                        lint_res["charCount"],
+                        lint_res["estSeconds"],
+                        json.dumps(lint_res["hard"], ensure_ascii=False),
+                        json.dumps(lint_res["warn"], ensure_ascii=False),
+                        auto_refined,
+                        refine_log,
+                        user_note,
+                        revise_inst,
+                        model_used,
+                        elapsed_ms,
+                        now_str(),
+                    ),
+                )
+                saved = conn.execute("SELECT * FROM drafts WHERE id = ?", (cur.lastrowid,)).fetchone()
+
+            emit_sse("done", {"draft": serialize_draft_row(saved)})
         except Exception as e:
             traceback.print_exc()
             emit_sse("error", {"error": str(e)})

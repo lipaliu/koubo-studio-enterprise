@@ -46,9 +46,9 @@ def list_available_genes(workspace_id: str) -> list[dict[str, Any]]:
             """
             SELECT * FROM skill_genes
             WHERE workspace_id = ? OR workspace_id = '__global__' OR is_shared = 1
-            ORDER BY is_preset ASC, id DESC
+            ORDER BY CASE WHEN workspace_id = ? THEN 0 ELSE 1 END ASC, is_preset ASC, id DESC
             """,
-            (ws,),
+            (ws, ws),
         ).fetchall()
     out = []
     for r in rows:
@@ -424,7 +424,7 @@ def build_fusion_writing_prompts(
 
 【当日录音真实原话与事实血肉（严禁编造假数据）】
 {quotes_str or '（见下方录音背景）'}
-{('【录音摘要上下文】\n' + recording_context[:1800]) if recording_context else ''}
+{('【录音摘要上下文】' + chr(10) + recording_context[:1800]) if recording_context else ''}
 
 【本次额外叮嘱】
 {user_note.strip() if user_note.strip() else f'请让整篇稿子的语气、用词和呼吸感鲜明体现出「{gene_label}」的特征，同时做到零 AI 味硬伤！'}"""
@@ -516,3 +516,84 @@ def generate_broll_pack(
 
     md_text, _, _ = call_llm(cfg, system_prompt=sys_p, user_prompt=usr_p, temperature=0.55, timeout=130)
     return md_text.strip()
+
+
+def build_workflow_verbatim_prompts(
+    active_base_skills: list[dict[str, Any]],
+    implanted_genes: list[dict[str, Any]],
+    inline_skill_text: str = "",
+    title: str = "",
+    summary: str = "",
+    selected_points: list[Any] | None = None,
+    raw_transcript: str = "",
+    user_note: str = "",
+    revise_prev: str = "",
+    revise_inst: str = "",
+) -> tuple[str, str, list[str], str]:
+    """
+    框对框极简工作流第 5 框专用：
+    基于「总结与选中的提炼要点 + 原始录音事实 + 用户内置的个人 Skill（叠加底层去 AI 味规范）」，
+    直接输出干净、无任何冗余标签的成片口播逐字稿。
+    """
+    base_blocks = ["## 【底层基础写稿规范（静默护航：抓人开头 + 彻底去 AI 味）】"]
+    for idx, sk in enumerate(active_base_skills, start=1):
+        if sk.get("category") in ("locked", "default_on"):
+            base_blocks.append(f"### 基础规范 {idx}：{sk['name']}\n{sk['content_md'].strip()}")
+
+    gene_block, extra_taboos, gene_label = compile_implanted_genes_prompt(implanted_genes)
+    if inline_skill_text.strip():
+        gene_label = "自定义内置 Skill" if not implanted_genes else f"{gene_label} + 补充规则"
+        gene_block += f"\n\n### 用户额外内置的个人 Skill 规则（高优先级遵循）：\n{inline_skill_text.strip()}"
+
+    system_prompt = f"""你是专业的口播逐字稿撰稿引擎。
+你的任务是：把用户录音提炼出的【核心要点】与【原始录音事实细节】，严格按照用户内置的【个人写稿 Skill】口吻与节奏，写成一篇**直接可以照着念的成片逐字稿**。
+
+{chr(10).join(base_blocks)}
+
+---
+
+{gene_block}
+
+---
+
+## 【成片逐字稿输出铁律】
+1. **只输出纯逐字稿正文**：不要输出标题、不要输出 `[备选开头]` 标签、不要加 `**星号加粗**`、不要写 `(镜头推近)` 之类的括号舞台提示，每一句话都必须是嘴里直接念出来的自然台词！
+2. **开口前 3 秒直接进钩子**：第一句直接用符合该个人 Skill 口吻的短狠判断或反差数字抓人（12–25 字），绝不寒暄“大家好/今天我们来聊聊”。
+3. **保留录音真血肉**：优先使用录音里的真实数字、真实案例与鲜活口语表达，严禁编造录音里没有的虚假数据。
+4. **零 AI 腔硬红线**：正文严禁出现 `——`（破折号）、`；`（分号）、`不是A而是B`、`你以为A其实B`、`不仅…更…`、`既…又…`、`首先/其次`、`底层逻辑/赋能/闭环/抓手/颗粒度` 以及结尾工整对仗升华金句。
+5. **呼吸分段**：按真人口播换气自然分成 3–6 个短段落，篇幅控制在 220–450 字左右（除非用户另有要求），说完干脆收尾。"""
+
+    points_lines: list[str] = []
+    for idx, p in enumerate(selected_points or [], start=1):
+        if isinstance(p, dict):
+            pt = (p.get("title") or "").strip()
+            pd = (p.get("detail") or "").strip()
+            if pt:
+                points_lines.append(f"{idx}. {pt}" + (f"（细节：{pd}）" if pd else ""))
+        elif isinstance(p, str) and p.strip():
+            points_lines.append(f"{idx}. {p.strip()}")
+
+    points_str = "\n".join(points_lines) if points_lines else "（请围绕下方录音总结的核心内容展开）"
+    transcript_excerpt = (raw_transcript or "").strip()[:6500]
+
+    if revise_prev.strip() and revise_inst.strip():
+        user_prompt = f"""请保持【{gene_label}】的个人 Skill 口吻与零 AI 味要求，按我的修改意见调整下面这篇逐字稿（只输出修改后的纯逐字稿正文）：
+
+【当前逐字稿】
+{revise_prev.strip()}
+
+【修改要求（最高优先级）】
+{revise_inst.strip()}"""
+    else:
+        tr_sec = f"\n\n【原始录音转写文字参考（提取里面的真实细节、数字与鲜活原话，不要照搬口水废话）】\n{transcript_excerpt}" if transcript_excerpt else ""
+        note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""
+        user_prompt = f"""请严格按照我的个人 Skill【{gene_label}】，把下面提炼出的录音要点写成一篇可直接开录的口播逐字稿：
+
+【主题】{title or '录音要点成稿'}
+【录音整体总结】
+{summary or '（见下方要点与原稿）'}
+
+【本次选定要写的提炼要点（重点围绕这些要点展开）】
+{points_str}{tr_sec}{note_sec}"""
+
+    return system_prompt, user_prompt, extra_taboos, gene_label

@@ -3,654 +3,395 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Koubo Studio · 双层 Skill 基因融合 AI 写稿中心</title>
+  <title>Koubo · AI 录音转逐字稿工作流</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- ================= 顶部全局工具导航栏（零登录墙，打开即用） ================= -->
-  <header class="studio-header">
-    <div class="header-left">
-      <div class="brand-logo">
-        <span class="brand-mark">K</span>
-        <div>
-          <div class="brand-name">Koubo Studio <span class="version-pill">GENE FUSION</span></div>
-          <div class="brand-tagline">原本基础写稿 Skill × 本地多口吻/电影感 Skill 基因自由插拔中心</div>
-        </div>
-      </div>
-
-      <div class="date-switcher">
-        <span class="muted-xs">录音日期</span>
-        <select id="daySelectDropdown" aria-label="选择历史录音日期"></select>
-      </div>
+  <!-- 顶部极简导航 + 五框工作流节点地图 -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-dot">K</span>
+      <span class="brand-title">AI 写稿工作流</span>
+      <span id="engineBadge" class="engine-badge" title="点击右侧设置可配置模型">
+        <i class="dot"></i>
+        <span id="engineBadgeText">连接中</span>
+      </span>
     </div>
 
-    <div class="header-right">
-      <div id="engineStatusPill" class="engine-pill">
-        <span class="status-dot"></span>
-        <span id="engineStatusLabel">连接中…</span>
-      </div>
-      <button type="button" id="btnTopUploadGenes" class="btn btn-secondary">⬆️ 批量导入本地 Skill 基因</button>
-      <button type="button" id="btnTopIngestRecording" class="btn btn-primary">🎙️ + 喂入今日录音 / 文字</button>
-      <button type="button" id="btnOpenSettingsModal" class="btn btn-ghost" title="管理原本基础 Skill 与模型网关">⚙️ 底座与模型</button>
+    <nav class="flow-map" aria-label="工作流节点进度">
+      <a href="#box1" class="map-node active" data-step="1"><span>01</span>上传录音</a>
+      <span class="map-arrow">→</span>
+      <a href="#box2" class="map-node" data-step="2"><span>02</span>转化为文字</a>
+      <span class="map-arrow">→</span>
+      <a href="#box3" class="map-node" data-step="3"><span>03</span>总结与要点</a>
+      <span class="map-arrow">→</span>
+      <a href="#box4" class="map-node" data-step="4"><span>04</span>内置 Skill</a>
+      <span class="map-arrow">→</span>
+      <a href="#box5" class="map-node" data-step="5"><span>05</span>生成逐字稿</a>
+    </nav>
+
+    <div class="topbar-actions">
+      <button type="button" id="btnOpenHistory" class="btn btn-ghost btn-sm">📂 历史记录</button>
+      <a href="/cover-kit/" class="btn btn-ghost btn-sm" style="text-decoration:none;">🎨 日报封面</a>
+      <button type="button" id="btnOpenSettings" class="btn btn-ghost btn-sm" title="模型与底座设置">⚙️</button>
     </div>
   </header>
 
-  <!-- ================= 主工作台（一屏三步流水线） ================= -->
-  <main class="studio-container">
+  <!-- 主画布：一框接一框的极简垂直工作流 -->
+  <main class="workflow-canvas">
 
-    <!-- ======= STEP 01: 每日录音总结 + 候选选题识别（先选一个选题） ======= -->
-    <section class="stage-section" aria-labelledby="step1Heading">
-      <div class="stage-header">
-        <div class="stage-title-group">
-          <span class="stage-num">STEP 01</span>
-          <div>
-            <h2 id="step1Heading">每日录音事件总结 &amp; 自动识别选题池</h2>
-            <p class="muted-sm">先把每天的录音丢进来自动总结干了啥、分清说话人，再从右侧<strong>点选一个今天要写的选题</strong>进入基因植入。</p>
-          </div>
+    <!-- ================= 框 01：上传录音 ================= -->
+    <section id="box1" class="wf-box" data-box="1">
+      <div class="wf-box-head">
+        <div class="wf-title-row">
+          <span class="wf-step-tag">框 01</span>
+          <h2>上传录音</h2>
+          <span id="statusBox1" class="wf-state">待上传</span>
         </div>
-        <div class="stage-actions">
-          <button type="button" id="btnOpenCustomTopic" class="btn btn-secondary btn-sm">+ 手动直接命题</button>
-          <button type="button" id="btnStage1Ingest" class="btn btn-subtle btn-sm">🎙️ 拖入今日新录音 / 粘文字</button>
+        <div class="wf-head-tools">
+          <button type="button" id="btnLoadSample" class="link-btn">填入测试录音文字体验</button>
         </div>
       </div>
 
-      <div class="step1-split">
-        <!-- 左：当日录音复盘总结与原稿入口 -->
-        <div class="digest-column">
-          <div class="subpanel-head">
-            <span>📋 当日录音总结（干了哪几件事）</span>
-            <span id="recCountLabel" class="muted-xs">0 场录音</span>
+      <div class="wf-box-body">
+        <label for="audioFileInput" id="audioDropzone" class="big-upload-zone">
+          <input
+            id="audioFileInput"
+            type="file"
+            multiple
+            accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.flac,.srt,.txt,.md"
+            hidden
+          />
+          <div class="upload-icon-circle">🎙️</div>
+          <div class="upload-main-title">点击选择录音，或把录音文件直接拖进这个框</div>
+          <div class="upload-sub-hint">
+            支持 <code>.m4a</code> <code>.mp3</code> <code>.wav</code> <code>.mp4</code> <code>.srt</code> <code>.txt</code>（可一次拖入多段录音，自动合并转化为文字并提炼要点）
           </div>
-          <div id="daySummaryBox" class="day-summary-box"></div>
-          <div id="recordingEventsList" class="rec-events-list"></div>
-        </div>
+        </label>
 
-        <!-- 右：识别出的候选选题卡片（点选其一） -->
-        <div class="topics-column">
-          <div class="subpanel-head subpanel-head-wrap">
-            <span>🎯 识别出的候选选题（点击卡片选中作为本次生成素材）</span>
-            <div class="seg-pills" id="dutyFilterBar">
-              <button type="button" class="seg-pill active" data-duty="all">全部</button>
-              <button type="button" class="seg-pill" data-duty="流量">冰川蓝 · 流量款</button>
-              <button type="button" class="seg-pill" data-duty="人设">梅子紫 · 人设款</button>
-              <button type="button" class="seg-pill" data-duty="变现">琥珀金 · 变现款</button>
-            </div>
-          </div>
-          <div id="topicsDeck" class="topics-deck"></div>
-        </div>
+        <div id="uploadedFilesList" class="uploaded-files-list hidden"></div>
       </div>
+      <span class="wf-port wf-port-bottom"></span>
     </section>
 
-    <!-- ======= STEP 02: 植入个人/口吻/电影感 Skill 基因 + 融合原本基础 Skill ======= -->
-    <section id="step2Section" class="stage-section stage-fusion" aria-labelledby="step2Heading">
-      <div class="stage-header">
-        <div class="stage-title-group">
-          <span class="stage-num stage-num-indigo">STEP 02</span>
-          <div>
-            <h2 id="step2Heading">选择或上传你要植入的「口吻 / 风格 Skill 基因」</h2>
-            <p class="muted-sm">本地有几十个模仿不同博主语感、电影感独白、专业吐槽的 Skill？批量拖进来，每次自由点选<strong>单枚或多枚叠加植入</strong>，与左侧<strong>我们原本的基础写稿 Skill</strong>融合生成！</p>
-          </div>
+    <!-- 连接线 1 -> 2 -->
+    <div class="wf-connector">
+      <div class="wf-wire"></div>
+      <div id="conn1Label" class="wf-conn-pill">↓ 语音转化为文字</div>
+      <div class="wf-wire"></div>
+    </div>
+
+    <!-- ================= 框 02：转化为文字 ================= -->
+    <section id="box2" class="wf-box" data-box="2">
+      <span class="wf-port wf-port-top"></span>
+      <div class="wf-box-head">
+        <div class="wf-title-row">
+          <span class="wf-step-tag">框 02</span>
+          <h2>转化为文字</h2>
+          <span id="statusBox2" class="wf-state">等待输入</span>
         </div>
-        <div class="stage-actions">
-          <label class="checkbox-inline">
-            <input type="checkbox" id="chkMultiGeneMode" />
-            <span>允许叠加多枚基因（如：人物口吻 + 电影感）</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="fusion-grid">
-        <!-- 左舱：我们原本内置的基础写稿 Skill -->
-        <div class="base-skill-bay">
-          <div class="bay-head">
-            <div>
-              <span class="bay-tag">底层发动机 · 默认焊死护航</span>
-              <h3>🏛️ 我们原本的基础写稿 Skill</h3>
-            </div>
-          </div>
-          <p class="muted-xs" style="margin:0 0 10px;">无论换什么人物口吻或电影感，底层永远守死前 3 秒抓人与零 AI 塑料黑话：</p>
-          <div id="baseSkillsStack" class="base-skills-stack"></div>
-        </div>
-
-        <!-- 中间融合符号 -->
-        <div class="fusion-plus-divider" aria-hidden="true">
-          <div class="plus-circle">＋</div>
-        </div>
-
-        <!-- 右舱：可批量上传 & 自由插拔的个人/口吻/电影感 Skill 基因库 -->
-        <div class="gene-deck-bay">
-          <div class="bay-head bay-head-wrap">
-            <div>
-              <span class="bay-tag bay-tag-indigo">上层灵魂卡槽 · 每次自由选择本次生成的语气与口吻</span>
-              <h3>🧬 植入本次想用的 Skill 基因</h3>
-            </div>
-            <div class="gene-bay-buttons">
-              <label for="quickGeneFileInput" class="btn btn-primary btn-sm" style="cursor:pointer;">
-                ⬆️ 批量上传本地 Skill (.md/.txt)
-                <input id="quickGeneFileInput" type="file" multiple accept=".md,.txt,.json" hidden />
-              </label>
-              <button type="button" id="btnOpenDistillGeneModal" class="btn btn-indigo btn-sm">🧪 贴样稿 / 写风格炼新基因</button>
-              <button type="button" id="btnOpenManualGeneModal" class="btn btn-secondary btn-sm">✍️ 手写新建</button>
-            </div>
-          </div>
-
-          <div class="gene-filter-row">
-            <div class="seg-pills" id="geneCatFilterBar">
-              <button type="button" class="seg-pill active" data-gcat="all">全部基因</button>
-              <button type="button" class="seg-pill" data-gcat="persona">🗣️ 人物口吻 / 博主模仿</button>
-              <button type="button" class="seg-pill" data-gcat="cinematic">🎬 电影感 / 视听叙事</button>
-              <button type="button" class="seg-pill" data-gcat="scene">📦 商业与带货场景</button>
-              <button type="button" class="seg-pill" data-gcat="mine">📁 我本地上传 / 自建</button>
-            </div>
-            <button type="button" id="btnClearImplantedGenes" class="link-muted-btn">清空已选基因（仅用原本基础 Skill）</button>
-          </div>
-
-          <!-- 拖拽上传提示条 + 基因卡带网格 -->
-          <div id="geneDropArea" class="gene-cards-grid"></div>
+        <div class="wf-head-tools">
+          <span id="transcriptCharCount" class="meta-text">0 字</span>
+          <button type="button" id="btnCopyTranscript" class="btn btn-ghost btn-xs">复制文字</button>
+          <button type="button" id="btnClearAll" class="btn btn-ghost btn-xs">清空重来</button>
         </div>
       </div>
 
-      <!-- 底部：双基因融合公式发射台 -->
-      <div class="fusion-launchpad">
-        <div class="formula-readout">
-          <div class="formula-label">当前双层融合配方</div>
-          <div class="formula-chips">
-            <span id="formulaTopicChip" class="f-chip f-topic">🎯 待选选题</span>
-            <span class="f-op">×</span>
-            <span id="formulaBaseChip" class="f-chip f-base">🏛️ 原本基础 Skill ×3</span>
-            <span class="f-op">＋</span>
-            <span id="formulaGeneChip" class="f-chip f-gene">🧬 已植入基因：加载中…</span>
-          </div>
-        </div>
+      <div class="wf-box-body">
+        <textarea
+          id="transcriptInput"
+          class="wf-textarea"
+          rows="6"
+          placeholder="上方上传录音后会自动在这里转成文字；你也可以直接把现有的录音文字稿、飞书妙记或随手记录粘贴到这里…"
+        ></textarea>
 
-        <div class="launchpad-controls">
-          <input
-            id="fusionExtraNote"
-            type="text"
-            class="fusion-note-input"
-            placeholder="可选叮嘱：比如把91%浪费放第二句 / 语气更冷一点 / 结尾留个悬念提问…"
-          />
-          <label class="checkbox-inline" title="初稿若检出不是A而是B、破折号、排比黑话等硬伤，自动触发二次手术刀重写清零">
-            <input type="checkbox" id="chkAutoRefine" checked />
-            <span>AI硬伤自动回炉清零</span>
-          </label>
-          <button type="button" id="btnLaunchFusionGenerate" class="btn btn-launch">
-            ⚡ 融合植入基因 · 立即生成口播稿
+        <div class="wf-box-foot">
+          <span class="muted-hint">可直接在框内修正错别字，确认无误后流转至下一步提炼要点</span>
+          <button type="button" id="btnRunSummarize" class="btn btn-secondary">
+            总结并提炼要点 ↓
           </button>
         </div>
       </div>
+      <span class="wf-port wf-port-bottom"></span>
     </section>
 
-    <!-- ======= STEP 03: 成稿对比编辑器、实时去 AI 味雷达与全屏提词器 ======= -->
-    <section id="step3Section" class="stage-section" aria-labelledby="step3Heading">
-      <div class="stage-header">
-        <div class="stage-title-group">
-          <span class="stage-num stage-num-green">STEP 03</span>
-          <div>
-            <h2 id="step3Heading">融合生成终稿 · 多口吻版本横向对比 &amp; 去 AI 味质检</h2>
-            <p class="muted-sm">同一个选题可以换不同口吻/电影感基因连出多版，点击下方版本胶囊即可直观对比不同语气的成稿效果。</p>
+    <!-- 连接线 2 -> 3 -->
+    <div class="wf-connector">
+      <div class="wf-wire"></div>
+      <div id="conn2Label" class="wf-conn-pill">↓ 总结内容并提炼要点</div>
+      <div class="wf-wire"></div>
+    </div>
+
+    <!-- ================= 框 03：总结 & 提炼要点 ================= -->
+    <section id="box3" class="wf-box" data-box="3">
+      <span class="wf-port wf-port-top"></span>
+      <div class="wf-box-head">
+        <div class="wf-title-row">
+          <span class="wf-step-tag">框 03</span>
+          <h2>总结与提炼要点</h2>
+          <span id="statusBox3" class="wf-state">等待提炼</span>
+        </div>
+        <div class="wf-head-tools">
+          <button type="button" id="btnSelectAllPoints" class="link-btn hidden">全选要点</button>
+        </div>
+      </div>
+
+      <div class="wf-box-body">
+        <div class="sub-block">
+          <label for="summaryInput" class="sub-label">录音内容总结</label>
+          <textarea
+            id="summaryInput"
+            class="wf-textarea wf-textarea-sm"
+            rows="3"
+            placeholder="自动生成整段录音的大白话核心总结（也可手动编辑）…"
+          ></textarea>
+        </div>
+
+        <div class="sub-block">
+          <div class="sub-label-row">
+            <span class="sub-label">提炼出的要点（点击勾选本次要写进稿件的要点）</span>
+            <span id="selectedPointsCount" class="meta-text">已选 0 条</span>
+          </div>
+
+          <div id="keypointsList" class="keypoints-list">
+            <div class="empty-placeholder">上传录音或点击「总结并提炼要点」后，提炼出的要点会列在这里</div>
+          </div>
+
+          <div class="add-point-row">
+            <input
+              id="customPointInput"
+              type="text"
+              class="wf-input"
+              placeholder="+ 也可以手动补充一条你想讲的要点，按回车添加…"
+            />
+            <button type="button" id="btnAddCustomPoint" class="btn btn-secondary btn-sm">添加要点</button>
           </div>
         </div>
-        <div class="stage-actions">
-          <button type="button" id="btnOpenTeleprompter" class="btn btn-dark">📺 全屏车载 / 工位提词器</button>
+      </div>
+      <span class="wf-port wf-port-bottom"></span>
+    </section>
+
+    <!-- 连接线 3 -> 4 -->
+    <div class="wf-connector">
+      <div class="wf-wire"></div>
+      <div class="wf-conn-pill">↓ 接入个人写稿 Skill</div>
+      <div class="wf-wire"></div>
+    </div>
+
+    <!-- ================= 框 04：内置自己的 Skill ================= -->
+    <section id="box4" class="wf-box" data-box="4">
+      <span class="wf-port wf-port-top"></span>
+      <div class="wf-box-head">
+        <div class="wf-title-row">
+          <span class="wf-step-tag">框 04</span>
+          <h2>内置自己的 Skill</h2>
+          <span id="activeSkillBadge" class="wf-state wf-state-ready">已就绪</span>
+        </div>
+        <div class="wf-head-tools">
+          <label for="directSkillFile" class="btn btn-secondary btn-xs" style="cursor:pointer;">
+            ⬆️ 上传 Skill 文件 (.md/.txt)
+            <input id="directSkillFile" type="file" multiple accept=".md,.txt,.json" hidden />
+          </label>
+          <button type="button" id="btnToggleSkillCreator" class="btn btn-primary btn-xs">+ 新建我的 Skill</button>
         </div>
       </div>
 
-      <!-- 多口吻历史成稿版本切换条 -->
-      <div id="draftVersionsStrip" class="versions-strip"></div>
+      <div class="wf-box-body">
+        <p class="muted-hint" style="margin:0 0 10px;">
+          点选你的专属写稿 Skill（首次上传或保存后会自动记住，作为你每次打开的默认内置 Skill；底层已静默内置去 AI 味规范）：
+        </p>
 
-      <div id="streamBanner" class="stream-banner hidden" role="status" aria-live="polite">
-        <span class="spinner-dot"></span>
-        <span id="streamBannerText">正在融合原本基础 Skill 与植入基因流式生成…</span>
-      </div>
+        <!-- 已内置/可选的 Skill 列表 -->
+        <div id="skillsGrid" class="skills-grid"></div>
 
-      <div class="step3-split">
-        <!-- 左/主区：编辑器 + 双版3秒开头 + 迭代改稿 + B-roll -->
-        <div class="editor-main">
-          <div class="editor-shell">
-            <div class="editor-head-bar">
-              <div class="editor-title-wrap">
-                <span id="activeDraftGeneTag" class="active-gene-tag">🧬 等待生成</span>
-                <input id="editorTitleInput" type="text" class="editor-title-input" placeholder="口播稿标题…" />
-              </div>
-              <div class="editor-stats">
-                <span id="statCharCount">0 字</span>
-                <span>·</span>
-                <span id="statDuration">≈ 0 秒</span>
-              </div>
+        <!-- 框内直开：新建 / 编辑我的内置 Skill（不跳复杂弹窗） -->
+        <div id="skillCreatorDrawer" class="skill-creator hidden">
+          <div class="skill-creator-head">
+            <strong id="skillCreatorTitle">新建 / 编辑我的内置 Skill</strong>
+            <button type="button" id="btnCloseSkillCreator" class="btn btn-ghost btn-xs">收起 ✕</button>
+          </div>
+          <input type="hidden" id="editSkillId" />
+          <div class="form-row-2">
+            <div>
+              <label class="field-label" for="skillNameInput">Skill 名称</label>
+              <input id="skillNameInput" type="text" class="wf-input" placeholder="例如：我的日常口播 Skill / 电影感独白" />
             </div>
-
-            <!-- 2 个备选 3 秒短狠开头一键替换 -->
-            <div id="altHooksBox" class="alt-hooks-box hidden"></div>
-
+            <div>
+              <label class="field-label" for="skillTaglineInput">一句话风格备注（可选）</label>
+              <input id="skillTaglineInput" type="text" class="wf-input" placeholder="例如：短句大白话、上来直接算真账、不喊口号" />
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <label class="field-label" for="skillContentInput">写下你的写稿规则，或直接贴 1–2 篇你平时满意的稿件样本</label>
             <textarea
-              id="editorBody"
-              class="editor-textarea"
-              rows="13"
-              placeholder="在上方选好【选题】+【本次想用的口吻/电影感 Skill 基因】，点击「⚡ 融合植入基因 · 立即生成口播稿」，或者直接把任意初稿贴进来进行去 AI 味质检…"
+              id="skillContentInput"
+              class="wf-textarea wf-textarea-sm"
+              rows="5"
+              placeholder="方式一：直接写你的口吻习惯、开头方式、口头禅、禁用词等规则；&#10;方式二：直接把你最满意的 1-2 篇口播逐字稿贴进来，点击下方「从样稿自动提炼并保存」！"
             ></textarea>
-
-            <!-- 继续按当前基因口吻微调迭代 -->
-            <div class="revise-row">
-              <input
-                id="reviseInput"
-                type="text"
-                placeholder="保持当前基因语气继续微调（例如：再短狠一点压到220字 / 第二段换个更接地气的比喻）…"
-              />
-              <button type="button" id="btnReviseWithGene" class="btn btn-indigo">🔄 按此基因迭代改稿</button>
-            </div>
-
-            <div class="editor-foot-bar">
-              <div class="btn-row">
-                <button type="button" id="btnSaveManualEdit" class="btn btn-secondary">💾 保存手改</button>
-                <button type="button" id="btnCopyScript" class="btn btn-secondary">📋 复制全文</button>
-              </div>
-              <div class="btn-row">
-                <button type="button" id="btnAbsorbToGene" class="btn btn-success" title="把这篇满意的终稿作为语感样本吸收进当前选中的基因里，下次生成更准">
-                  🧬 将本篇语感吸收进当前基因
-                </button>
-                <button type="button" id="btnBuildBroll" class="btn btn-subtle">
-                  🎬 升出 5 档 B-roll 分镜 &amp; 四平台外壳
-                </button>
-              </div>
-            </div>
           </div>
-
-          <!-- Gate 3 后期分镜与四平台发布外壳 -->
-          <div id="brollCard" class="broll-card hidden">
-            <div class="subpanel-head">
-              <span>🎬 Gate 3 · 匹配当前基因风格的 5 档 B-roll 分镜、5 封面与四平台改壳单</span>
-              <button type="button" id="btnCopyBroll" class="btn btn-secondary btn-sm">复制全套制片单</button>
+          <div class="skill-creator-foot">
+            <label class="check-label">
+              <input type="checkbox" id="chkShareSkill" />
+              <span>共享给公司同事也能选（不勾则仅自己可见）</span>
+            </label>
+            <div class="btn-group">
+              <button type="button" id="btnDeleteSkill" class="btn btn-danger-ghost btn-sm hidden">删除此 Skill</button>
+              <button type="button" id="btnDistillSkillFromSample" class="btn btn-secondary btn-sm">✨ 从样稿自动提炼成 Skill</button>
+              <button type="button" id="btnSaveSkillDirect" class="btn btn-primary btn-sm">💾 保存为我的内置 Skill</button>
             </div>
-            <pre id="brollPre" class="broll-pre"></pre>
           </div>
         </div>
 
-        <!-- 右栏：实时 Humanizer 去 AI 味质检雷达 -->
-        <aside class="lint-aside">
-          <div class="lint-card">
-            <div class="lint-head">
-              <h3>去 AI 味实时质检</h3>
-              <span id="lintScorePill" class="lint-pill ok">100 分</span>
-            </div>
+        <div class="note-row">
+          <input
+            id="extraNoteInput"
+            type="text"
+            class="wf-input"
+            placeholder="本次额外要求（可选）：例如控制在 260 字左右 / 第一句直接抛数字 / 语气更松弛一点…"
+          />
+        </div>
+      </div>
+      <span class="wf-port wf-port-bottom"></span>
+    </section>
 
-            <div id="refineReceipt" class="refine-receipt hidden"></div>
+    <!-- 连接线 4 -> 5（主触发器） -->
+    <div class="wf-connector wf-connector-launch">
+      <div class="wf-wire"></div>
+      <button type="button" id="btnGenerateDraft" class="btn-launch-flow">
+        ✨ 按内置 Skill 生成逐字稿 ↓
+      </button>
+      <div class="wf-wire"></div>
+    </div>
 
-            <div class="lint-counters">
-              <div class="lint-counter-box">
-                <span>AI 腔硬伤</span>
-                <strong id="lintHardNum">0</strong>
-              </div>
-              <div class="lint-counter-box">
-                <span>句式提醒</span>
-                <strong id="lintWarnNum">0</strong>
-              </div>
-            </div>
+    <!-- ================= 框 05：生成逐字稿（成片稿件） ================= -->
+    <section id="box5" class="wf-box wf-box-output" data-box="5">
+      <span class="wf-port wf-port-top"></span>
+      <div class="wf-box-head">
+        <div class="wf-title-row">
+          <span class="wf-step-tag wf-step-tag-done">框 05</span>
+          <h2>成片逐字稿</h2>
+          <span id="statusBox5" class="wf-state">等待生成</span>
+        </div>
+        <div class="wf-head-tools">
+          <span id="draftStats" class="meta-text">0 字 · 约 0 秒</span>
+        </div>
+      </div>
 
-            <div id="lintHitsContainer" class="lint-hits"></div>
+      <div class="wf-box-body">
+        <div id="versionPillsBar" class="version-pills hidden"></div>
 
-            <div class="lint-footnote">
-              实时拦截：破折号/分号、<code>不是A而是B</code>、<code>你以为A其实B</code>、<code>不仅…更/既…又</code>、层层递进、三连排比、上下联对仗镜像句、空洞黑话、小说神态旁白及当前基因专属禁用词。
-            </div>
+        <div id="generatingBar" class="generating-bar hidden" role="status" aria-live="polite">
+          <span class="pulse-dot"></span>
+          <span id="generatingBarText">正在按你的内置 Skill 生成逐字稿…</span>
+        </div>
+
+        <textarea
+          id="draftOutput"
+          class="wf-textarea wf-textarea-output"
+          rows="12"
+          placeholder="点击上方「✨ 按内置 Skill 生成逐字稿」，生成的成片逐字稿会直接输出在这里，可随时手动修改或一键复制开拍…"
+        ></textarea>
+
+        <div class="tweak-row">
+          <input
+            id="reviseInstructionInput"
+            type="text"
+            class="wf-input"
+            placeholder="想微调这版逐字稿？输入一句话（例如：再口语一点 / 缩短到 200 字 / 换个更抓人的第一句）…"
+          />
+          <button type="button" id="btnReviseDraft" class="btn btn-secondary">微调重写</button>
+        </div>
+
+        <div class="wf-output-foot">
+          <div class="btn-group">
+            <button type="button" id="btnCopyDraft" class="btn btn-primary">📋 一键复制逐字稿</button>
+            <button type="button" id="btnSaveDraftEdit" class="btn btn-secondary">💾 保存修改</button>
+            <button type="button" id="btnDownloadTxt" class="btn btn-secondary">⬇️ 下载文稿 (.txt)</button>
           </div>
-        </aside>
+          <button type="button" id="btnTeleprompter" class="btn btn-ghost">📺 全屏提词器</button>
+        </div>
       </div>
     </section>
+
   </main>
 
-  <!-- ================= 模态框 1：喂入今日录音或文字语料 ================= -->
-  <div id="ingestModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-lg">
-      <div class="modal-head">
-        <div>
-          <span class="stage-num">STEP 01 输入舱</span>
-          <h2>喂入今日录音音频或转写文字</h2>
-        </div>
-        <button type="button" class="icon-btn" data-close="ingestModal">✕</button>
+  <!-- 侧滑抽屉：历史录音与历史成稿 -->
+  <div id="historyDrawerBackdrop" class="drawer-backdrop hidden">
+    <aside class="drawer-panel" role="dialog" aria-label="历史记录">
+      <div class="drawer-head">
+        <h3>📂 我的历史录音与稿件</h3>
+        <button type="button" id="btnCloseHistory" class="btn btn-ghost btn-xs">✕</button>
       </div>
-
-      <div class="seg-pills" id="ingestTabs">
-        <button type="button" class="seg-pill active" data-itab="audio">🎙️ 拖拽上传录音音频 / SRT 字幕文件</button>
-        <button type="button" class="seg-pill" data-itab="text">📝 直接粘贴录音文字稿 / 飞书妙记 / 随手想法</button>
+      <div class="drawer-tabs">
+        <button type="button" class="drawer-tab active" data-htab="recordings">历史录音要点</button>
+        <button type="button" class="drawer-tab" data-htab="drafts">历史逐字稿</button>
       </div>
-
-      <div class="form-grid-2">
-        <div class="field">
-          <label for="ingDate">归属日期</label>
-          <input id="ingDate" type="date" />
-        </div>
-        <div class="field">
-          <label for="ingTitle">本场录音 / 事件名称</label>
-          <input id="ingTitle" type="text" placeholder="例如：下午产品改版与选品复盘录音" />
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="ingSpeakerHint">多人说话人识别线索（可选 · 帮系统精准区分主讲人与对话方）</label>
-        <input id="ingSpeakerHint" type="text" placeholder="例如：主讲拍板的是刘总，对面提问的是运营和剪辑同事" />
-      </div>
-
-      <div id="ingAudioPane">
-        <label for="ingAudioFile" id="ingAudioDrop" class="dropzone">
-          <input id="ingAudioFile" type="file" accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.srt,.txt,.md" hidden />
-          <div class="drop-emoji">🎙️</div>
-          <div id="ingAudioFileLabel" class="drop-title">点击选择或拖拽今日录音 (.m4a / .mp3 / .wav / .srt / .txt)</div>
-          <div class="muted-xs">自动调用本机 Mac Apple Silicon GPU 免费 Whisper 或云端语音 API 转写</div>
-        </label>
-      </div>
-
-      <div id="ingTextPane" class="hidden">
-        <div class="field">
-          <label for="ingRawText">粘贴录音逐字稿或会议文字（支持几百字随口记录到几万字长录音稿）</label>
-          <textarea id="ingRawText" rows="8" placeholder="贴入录音笔、豆包、飞书妙记转好的文字，系统会自动区分说话人、用大白话总结今天干了哪几件事，并识别出候选选题卡…"></textarea>
-        </div>
-      </div>
-
-      <div id="ingBusyBar" class="stream-banner hidden">
-        <span class="spinner-dot"></span>
-        <span>正在识别语音与说话人、总结今日事件并提炼候选选题卡（约 15–35 秒）…</span>
-      </div>
-
-      <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" data-close="ingestModal">取消</button>
-        <button type="button" id="btnRunIngest" class="btn btn-primary">🚀 开始总结今日录音并识别选题</button>
-      </div>
-    </div>
+      <div id="historyListContainer" class="drawer-body"></div>
+    </aside>
   </div>
 
-  <!-- ================= 模态框 2：批量上传 / 贴样稿炼制 / 编辑 Skill 基因 ================= -->
-  <div id="geneModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-lg">
-      <div class="modal-head">
-        <div>
-          <span class="stage-num stage-num-indigo">SKILL GENE STUDIO</span>
-          <h2 id="geneModalTitle">上传或炼制新的口吻 / 风格 Skill 基因</h2>
-        </div>
-        <button type="button" class="icon-btn" data-close="geneModal">✕</button>
-      </div>
-
-      <div class="seg-pills" id="geneModalTabs">
-        <button type="button" class="seg-pill active" data-gtab="upload">⬆️ 批量导入本地 Skill 文件</button>
-        <button type="button" class="seg-pill" data-gtab="distill">🧪 贴博主样稿 / 写描述一键炼基因</button>
-        <button type="button" class="seg-pill" data-gtab="manual">✍️ 查看 / 手写编辑基因规则</button>
-      </div>
-
-      <!-- Tab A: 批量文件上传 -->
-      <div id="gTabUpload">
-        <label for="batchGeneFiles" id="batchGeneDrop" class="dropzone">
-          <input id="batchGeneFiles" type="file" multiple accept=".md,.txt,.json" hidden />
-          <div class="drop-emoji">🧬</div>
-          <div id="batchGeneFilesLabel" class="drop-title">可一次框选本地多个 Skill 文件拖进来（支持 SKILL.md / .md / .txt / .json）</div>
-          <div class="muted-xs">你本地存的各种模仿博主语感 Skill、电影感叙事 Skill，一次拖入全部变成可点选植入的基因卡带</div>
-        </label>
-        <div class="form-grid-2" style="margin-top:12px;">
-          <div class="field">
-            <label for="uploadParseMode">文件解析方式</label>
-            <select id="uploadParseMode">
-              <option value="direct">文件本身就是写好的 Skill / 提示词规则（直接原样解析入库）</option>
-              <option value="distill">文件是某博主的文案样稿（让 AI 自动反推提炼成口吻 Skill 基因）</option>
-            </select>
-          </div>
-          <div class="field" style="justify-content:flex-end;">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="chkUploadShareGlobal" />
-              <span>🌐 同步共享到全公司公共基因架（不勾则仅保存在你当前浏览器）</span>
-            </label>
-          </div>
-        </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" data-close="geneModal">取消</button>
-          <button type="button" id="btnSubmitBatchUpload" class="btn btn-primary">⬆️ 立即导入并装载进基因库</button>
-        </div>
-      </div>
-
-      <!-- Tab B: 贴样稿或一句话描述炼基因 -->
-      <div id="gTabDistill" class="hidden">
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="distillName">给这枚新基因起个名（留空由 AI 自动命名）</label>
-            <input id="distillName" type="text" placeholder="例如：诺兰悬疑电影独白感 / 毒舌老买手口吻" />
-          </div>
-          <div class="field">
-            <label for="distillCat">基因风格归类</label>
-            <select id="distillCat">
-              <option value="persona">🗣️ 人物口吻 / 模仿特定博主语感</option>
-              <option value="cinematic">🎬 电影感 / 镜头视听叙事风格</option>
-              <option value="scene">📦 商业变现 / 种草测评场景</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="distillInput">贴入想模仿的 1–3 篇样稿逐字稿，或直接描述你想要的语气/电影感</label>
-          <textarea id="distillInput" rows="7" placeholder="示例1（贴样稿）：直接把某位你觉得语感超神的博主 2 篇口播逐字稿贴进来，AI 自动提取他的句长、倒装习惯与口头禅。&#10;示例2（写描述）：帮我做一个王家卫电影式的深夜城市独白口吻，开头必须有精确时间刻度与冷峻物件特写，语气克制不咆哮…"></textarea>
-        </div>
-        <label class="checkbox-inline">
-          <input type="checkbox" id="chkDistillShareGlobal" />
-          <span>🌐 同步共享到全公司公共基因架</span>
-        </label>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" data-close="geneModal">取消</button>
-          <button type="button" id="btnRunGeneDistill" class="btn btn-indigo">🧪 一键炼成可植入 Skill 基因</button>
-        </div>
-      </div>
-
-      <!-- Tab C: 手写新建或查看/编辑单枚基因 -->
-      <div id="gTabManual" class="hidden">
-        <input type="hidden" id="editGeneId" />
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="editGeneName">基因名称</label>
-            <input id="editGeneName" type="text" placeholder="例如：电影感·三幕悬念独白" />
-          </div>
-          <div class="field">
-            <label for="editGeneCat">基因分类</label>
-            <select id="editGeneCat">
-              <option value="persona">🗣️ 人物口吻 / 博主语感</option>
-              <option value="cinematic">🎬 电影感 / 视听叙事</option>
-              <option value="scene">📦 商业与带货场景</option>
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="editGeneTagline">一句话气质说明</label>
-          <input id="editGeneTagline" type="text" placeholder="一句话描述这枚基因生成的稿子是什么味儿" />
-        </div>
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="editGeneKeywords">标志性口头禅 / 镜头质感锚点（顿号分隔）</label>
-            <input id="editGeneKeywords" type="text" placeholder="例如：我跟你们说、特写切入、克制留白" />
-          </div>
-          <div class="field">
-            <label for="editGeneTaboos">该口吻专属禁用词（顿号分隔，同步纳入质检）</label>
-            <input id="editGeneTaboos" type="text" placeholder="例如：家人们、宝子们、老铁" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="editGeneMd">Skill 基因核心指令正文（Markdown）</label>
-          <textarea id="editGeneMd" class="mono-textarea" rows="8" placeholder="写明开口姿态、句式长短呼吸、叙事推进方式与收尾习惯…"></textarea>
-        </div>
-        <label class="checkbox-inline">
-          <input type="checkbox" id="chkEditShareGlobal" />
-          <span>🌐 共享到全公司公共基因架</span>
-        </label>
-        <div class="modal-foot">
-          <button type="button" id="btnExportCurrentGene" class="btn btn-secondary hidden">⬇️ 导出 .skill.md 到本地</button>
-          <button type="button" id="btnDeleteCurrentGene" class="btn btn-danger hidden">删除基因</button>
-          <button type="button" id="btnSaveManualGene" class="btn btn-primary">💾 保存并植入此基因</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= 模态框 3：查看原录音说话人逐字稿 ================= -->
-  <div id="transcriptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-xl">
-      <div class="modal-head">
-        <div>
-          <span id="trMetaBadge" class="stage-num">原录音逐字稿对照</span>
-          <h2 id="trTitle">录音全文</h2>
-        </div>
-        <button type="button" class="icon-btn" data-close="transcriptModal">✕</button>
-      </div>
-      <div id="trSpeakersRow" class="speakers-row"></div>
-      <div class="tr-bar">
-        <div class="seg-pills" id="trModePills">
-          <button type="button" class="seg-pill active" data-tmode="attributed">👥 说话人识别视图</button>
-          <button type="button" class="seg-pill" data-tmode="raw">📄 原始完整逐字稿</button>
-        </div>
-        <input id="trSearch" type="search" class="input-sm" placeholder="搜索原话或关键词…" />
-      </div>
-      <div id="trReader" class="tr-reader"></div>
-    </div>
-  </div>
-
-  <!-- ================= 模态框 4：手动直接命题 ================= -->
-  <div id="customTopicModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <!-- 极简模型设置弹窗（平时隐藏，不干扰写稿） -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
-        <h2>+ 手动新建选题（直接选基因出稿）</h2>
-        <button type="button" class="icon-btn" data-close="customTopicModal">✕</button>
+        <h3>⚙️ 模型与语音转写设置</h3>
+        <button type="button" id="btnCloseSettings" class="btn btn-ghost btn-xs">✕</button>
       </div>
-      <div class="form-grid-2">
-        <div class="field">
-          <label for="ctDuty">职能定位</label>
-          <select id="ctDuty">
-            <option value="流量">冰川蓝 · 流量款（180-380字）</option>
-            <option value="人设">梅子紫 · 人设款（120-320字）</option>
-            <option value="变现">琥珀金 · 变现款（250-500字）</option>
-          </select>
+      <div class="modal-body">
+        <div class="form-row-2">
+          <div>
+            <label class="field-label" for="cfgAdminPass">管理员口令</label>
+            <input id="cfgAdminPass" type="password" class="wf-input" placeholder="默认 matisse888" />
+          </div>
+          <div>
+            <label class="field-label" for="cfgAsrMode">录音转文字引擎</label>
+            <select id="cfgAsrMode" class="wf-input">
+              <option value="auto">自动（优先本机 GPU Whisper，兜底云端）</option>
+              <option value="local_whisper">仅本机免费 Apple Silicon Whisper</option>
+              <option value="cloud_api">仅云端 Whisper API</option>
+            </select>
+          </div>
         </div>
-        <div class="field">
-          <label for="ctDate">日期</label>
-          <input id="ctDate" type="date" />
+        <div style="margin-top:10px;">
+          <label class="field-label" for="cfgBaseUrl">大模型 Base URL</label>
+          <input id="cfgBaseUrl" type="text" class="wf-input" placeholder="https://..." />
         </div>
-      </div>
-      <div class="field">
-        <label for="ctTitle">选题核心标题</label>
-        <input id="ctTitle" type="text" placeholder="一句话写清这期要表达的核心观点或真事" />
-      </div>
-      <div class="field">
-        <label for="ctHook">参考 3 秒短钩（可选）</label>
-        <input id="ctHook" type="text" placeholder="12-25字第一句" />
-      </div>
-      <div class="field">
-        <label for="ctTakeaway">核心事实、数字与想讲的血肉细节</label>
-        <textarea id="ctTakeaway" rows="4" placeholder="把真实数字、事件经过或你想表达的核心意思写在这里，随后选任意口吻/电影感基因即可生成…"></textarea>
+        <div class="form-row-2" style="margin-top:10px;">
+          <div>
+            <label class="field-label" for="cfgModel">模型名称</label>
+            <input id="cfgModel" type="text" class="wf-input" placeholder="claude-sonnet-4-5 / gemini-2.5-pro" />
+          </div>
+          <div>
+            <label class="field-label" for="cfgApiKey">API Key（留空保持不变）</label>
+            <input id="cfgApiKey" type="password" class="wf-input" placeholder="sk-..." />
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" data-close="customTopicModal">取消</button>
-        <button type="button" id="btnSubmitCustomTopic" class="btn btn-primary">创建并选中此题</button>
+        <button type="button" id="btnCancelSettings" class="btn btn-secondary btn-sm">取消</button>
+        <button type="button" id="btnSaveSettings" class="btn btn-primary btn-sm">保存设置</button>
       </div>
     </div>
   </div>
 
-  <!-- ================= 模态框 5：原本基础 Skill 与全局模型网关设置 ================= -->
-  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-lg">
-      <div class="modal-head">
-        <div>
-          <span class="stage-num">底座维护与共享算力网关</span>
-          <h2>⚙️ 我们原本的基础写稿 Skill &amp; 模型配置</h2>
-        </div>
-        <button type="button" class="icon-btn" data-close="settingsModal">✕</button>
-      </div>
-
-      <div class="field">
-        <label for="admPasscode">管理员维护口令（仅保存更改时需要，默认 <code>matisse888</code>，防止团队误改底座）</label>
-        <input id="admPasscode" type="password" placeholder="输入管理员口令以解锁保存" />
-      </div>
-
-      <div class="settings-block">
-        <h3>1. 全公司共享大模型与双通道语音识别（ASR）网关</h3>
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="setProvider">接口协议</label>
-            <select id="setProvider">
-              <option value="openai_compat">OpenAI 兼容中转网关（toapis / OpenRouter / NewAPI 等）</option>
-              <option value="gemini">Google Gemini 官方 API</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="setBaseUrl">Base URL</label>
-            <input id="setBaseUrl" type="text" placeholder="https://toapis.cn/v1" />
-          </div>
-          <div class="field">
-            <label for="setModel">默认识别与写稿模型</label>
-            <div style="display:flex;gap:6px;">
-              <input id="setModel" type="text" placeholder="claude-sonnet-4-5 / gemini-2.5-pro" />
-              <button type="button" id="btnProbeModels" class="btn btn-secondary btn-sm">探测</button>
-            </div>
-            <div id="probedModelsWrap" class="probed-models hidden"></div>
-          </div>
-          <div class="field">
-            <label for="setApiKey">API Key（留空保持已存密钥不变）</label>
-            <input id="setApiKey" type="password" placeholder="输入新密钥覆盖" />
-            <span id="setKeyMaskedHint" class="muted-xs"></span>
-          </div>
-          <div class="field">
-            <label for="setAsrMode">音频转写通道</label>
-            <select id="setAsrMode">
-              <option value="auto">双通道自动（优先本机 Mac GPU 免费 mlx-whisper，回退云端）</option>
-              <option value="local_whisper">仅本机 Mac GPU 免费 mlx-whisper</option>
-              <option value="cloud_api">仅云端语音 API (/v1/audio/transcriptions)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="setAsrModel">云端语音模型名</label>
-            <input id="setAsrModel" type="text" value="whisper-1" />
-          </div>
-        </div>
-        <div style="margin-top:10px;display:flex;justify-content:flex-end;">
-          <button type="button" id="btnSaveGateway" class="btn btn-primary btn-sm">保存模型与语音网关</button>
-        </div>
-      </div>
-
-      <div class="settings-block">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <h3 style="margin:0;">2. 我们原本内置的基础写稿 Skill（底层公共铁律）</h3>
-          <button type="button" id="btnNewBaseSkill" class="btn btn-secondary btn-sm">+ 新增基础 Skill</button>
-        </div>
-        <div id="baseSkillEditForm" class="base-edit-box hidden">
-          <input type="hidden" id="bsEditId" />
-          <div class="form-grid-2">
-            <input id="bsEditName" type="text" placeholder="基础 Skill 名称" />
-            <select id="bsEditCat">
-              <option value="locked">🔒 强制焊死（每次必生效）</option>
-              <option value="default_on">✅ 默认开启（可手动开关）</option>
-              <option value="optional">⬜ 按需勾选</option>
-            </select>
-          </div>
-          <input id="bsEditDesc" type="text" placeholder="一句话说明" style="margin-top:8px;" />
-          <textarea id="bsEditMd" class="mono-textarea" rows="5" placeholder="基础规则 Markdown…" style="margin-top:8px;"></textarea>
-          <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:8px;">
-            <button type="button" id="btnCancelBsEdit" class="btn btn-secondary btn-sm">取消</button>
-            <button type="button" id="btnSaveBsEdit" class="btn btn-primary btn-sm">保存原本基础 Skill</button>
-          </div>
-        </div>
-        <div id="settingsBaseSkillsList" class="settings-bs-list"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= 全屏车载 / 工位提词器 ================= -->
+  <!-- 全屏提词器 -->
   <div id="teleprompterOverlay" class="tp-overlay hidden">
     <div class="tp-bar">
-      <div id="tpTitle" class="tp-title">提词器</div>
-      <div class="tp-actions">
-        <button type="button" id="btnTpPlay" class="btn btn-primary">▶ 开始滚屏 (Space)</button>
-        <label class="tp-ctrl">速度 <input id="tpSpeed" type="range" min="1" max="10" value="4" /></label>
-        <label class="tp-ctrl">字号 <input id="tpFont" type="range" min="28" max="68" value="44" /></label>
-        <button type="button" id="btnTpMirror" class="btn btn-secondary">⇄ 水平镜像</button>
-        <button type="button" id="btnTpExit" class="btn btn-secondary">✕ 退出 (Esc)</button>
+      <div class="btn-group">
+        <button type="button" id="btnTpPlay" class="btn btn-primary btn-sm">▶ 自动滚屏</button>
+        <label class="tp-ctrl">速度 <input id="tpSpeed" type="range" min="1" max="8" value="3" /></label>
+        <label class="tp-ctrl">字号 <input id="tpFontSize" type="range" min="28" max="64" value="42" /></label>
       </div>
+      <button type="button" id="btnCloseTp" class="btn btn-secondary btn-sm">退出提词器 ✕</button>
     </div>
-    <div class="tp-guide"></div>
-    <div id="tpViewport" class="tp-viewport">
+    <div id="tpScrollBox" class="tp-scroll">
       <div id="tpContent" class="tp-content"></div>
     </div>
   </div>
 
-  <div id="toastBox" class="toast-box" aria-live="polite"></div>
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
   <script src="/app.js"></script>
 </body>
 </html>
