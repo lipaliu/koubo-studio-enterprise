@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""
+双通道录音语音转写 + 多人说话人识别 + 当日事件复盘 + 候选选题识别引擎（asr_engine.py）
+- 与口吻基因彻底解耦：Step 1 专注把每天的录音转写出来、分清谁说的、总结今天干了哪几件事、识别出高价值候选选题卡；
+- 等到 Step 2 生成时，用户再自由选择这次要植入哪张（或哪几张）口吻/电影感 Skill 基因。
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .db import get_conn, get_model_settings, now_str, sanitize_workspace_id
+from .llm_client import call_llm, extract_json_block, normalize_base_url
+
+KOUBO_VENV_PYTHON = Path(
+    os.environ.get("KOUBO_WHISPER_PYTHON")
+    or (Path.home() / ".gemini/antigravity/scratch/koubo-studio/.venv312/bin/python")
+)
+DEFAULT_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
+
+
+def format_mmss(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    m, s = divmod(total, 60)
+    h, m = divmod(m, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def parse_srt_to_timestamped_text(srt_text: str) -> str:
+    blocks = re.split(r"\n\s*\n", srt_text.strip())
+    lines_out: list[str] = []
+    for blk in blocks:
+        b_lines = [x.strip() for x in blk.splitlines() if x.strip()]
+        if len(b_lines) < 2:
+            continue
+        ts_line = b_lines[1] if "-->" in b_lines[1] else (b_lines[0] if "-->" in b_lines[0] else "")
+        if not ts_line:
+            continue
+        m = re.match(r"(\d{2}):(\d{2}):(\d{2})", ts_line)
+        ts_tag = ""
+        if m:
+            hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            ts_tag = f"[{hh:02d}:{mm:02d}:{ss:02d}] " if hh else f"[{mm:02d}:{ss:02d}] "
+        content_idx = 2 if "-->" in b_lines[1] else 1
+        body = " ".join(b_lines[content_idx:]).strip()
+        if body:
+            lines_out.append(f"{ts_tag}{body}")
+    return "\n".join(lines_out) if lines_out else srt_text.strip()
+
+
+def probe_audio_duration(audio_path: Path) -> str:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return ""
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(audio_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return format_mmss(float((proc.stdout or "").strip()))
+    except Exception:
+        return ""
+
+
+def transcribe_via_local_mlx(audio_path: Path) -> tuple[str, str]:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("本机未检测到 ffmpeg，无法执行本地音频预处理。")
+    py_bin = str(KOUBO_VENV_PYTHON) if KOUBO_VENV_PYTHON.exists() else sys.executable
+
+    with tempfile.TemporaryDirectory(prefix="koubo_asr_") as tmp_dir:
+        wav_path = Path(tmp_dir) / "input_16k.wav"
+        out_json = Path(tmp_dir) / "segments.json"
+        conv = subprocess.run(
+            [ffmpeg, "-y", "-i", str(audio_path), "-ac", "1", "-ar", "16000", str(wav_path)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if conv.returncode != 0 or not wav_path.exists():
+            raise RuntimeError(f"ffmpeg 转换音频失败：{(conv.stderr or '')[-240:]}")
+
+        runner_code = (
+            "import json, sys, mlx_whisper\n"
+            "res = mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[2], language='zh')\n"
+            "open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))\n"
+        )
+        proc = subprocess.run(
+            [py_bin, "-c", runner_code, str(wav_path), DEFAULT_MLX_MODEL, str(out_json)],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        if proc.returncode != 0 or not out_json.exists():
+            err_tail = (proc.stderr or proc.stdout or "").strip()[-300:]
+            raise RuntimeError(f"本地 mlx-whisper 转写未就绪（{err_tail}）")
+
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        segments = data.get("segments") or []
+        lines: list[str] = []
+        last_end = 0.0
+        for seg in segments:
+            txt = (seg.get("text") or "").strip()
+            if not txt:
+                continue
+            st = float(seg.get("start") or 0.0)
+            last_end = max(last_end, float(seg.get("end") or st))
+            lines.append(f"[{format_mmss(st)}] {txt}")
+        full_txt = "\n".join(lines).strip() or (data.get("text") or "").strip()
+        dur = format_mmss(last_end) if last_end > 0 else probe_audio_duration(audio_path)
+        return full_txt, dur
+
+
+def transcribe_via_cloud_api(audio_path: Path, cfg: dict[str, Any]) -> tuple[str, str]:
+    base = normalize_base_url(cfg.get("asrBaseUrl") or cfg.get("baseUrl") or "")
+    api_key = (cfg.get("asrApiKey") or cfg.get("apiKey") or "").strip()
+    model = (cfg.get("asrModel") or "whisper-1").strip()
+
+    if not base or not api_key:
+        raise ValueError("云端语音转写未配置 Base URL 或 API Key，请在右上角设置或直接粘贴文字稿。")
+
+    if base.endswith("/audio/transcriptions"):
+        url = base
+    elif base.endswith("/v1") or re.search(r"/v\d+$", base):
+        url = f"{base}/audio/transcriptions"
+    else:
+        url = f"{base}/v1/audio/transcriptions"
+
+    boundary = f"----KouboASRBoundary{uuid.uuid4().hex}"
+    mime_type = mimetypes.guess_type(audio_path.name)[0] or "application/octet-stream"
+    file_bytes = audio_path.read_bytes()
+
+    def build_multipart(resp_fmt: str) -> bytes:
+        chunks: list[bytes] = []
+        for k, v in (("model", model), ("language", "zh"), ("response_format", resp_fmt)):
+            chunks.append(f"--{boundary}\r\n".encode())
+            chunks.append(f'Content-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+        chunks.append(f"--{boundary}\r\n".encode())
+        chunks.append(
+            f'Content-Disposition: form-data; name="file"; filename="{audio_path.name}"\r\n'
+            f"Content-Type: {mime_type}\r\n\r\n".encode("utf-8")
+        )
+        chunks.append(file_bytes)
+        chunks.append(f"\r\n--{boundary}--\r\n".encode())
+        return b"".join(chunks)
+
+    ctx = ssl.create_default_context()
+    raw_resp = ""
+    for fmt in ("verbose_json", "json"):
+        req = urllib.request.Request(
+            url,
+            data=build_multipart(fmt),
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "KouboStudioEnterprise/2.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=600, context=ctx) as resp:
+                raw_resp = resp.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as e:
+            err_txt = ""
+            try:
+                err_txt = e.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            if fmt == "verbose_json" and e.code in (400, 422):
+                continue
+            raise RuntimeError(f"云端语音转写 HTTP {e.code}：{err_txt}") from e
+
+    data = json.loads(raw_resp)
+    segments = data.get("segments") or []
+    if segments:
+        lines = []
+        last_end = 0.0
+        for seg in segments:
+            txt = (seg.get("text") or "").strip()
+            if not txt:
+                continue
+            st = float(seg.get("start") or 0.0)
+            last_end = max(last_end, float(seg.get("end") or st))
+            lines.append(f"[{format_mmss(st)}] {txt}")
+        return "\n".join(lines), (format_mmss(last_end) if last_end > 0 else probe_audio_duration(audio_path))
+
+    text = (data.get("text") or "").strip()
+    dur_val = data.get("duration")
+    dur = format_mmss(float(dur_val)) if dur_val else probe_audio_duration(audio_path)
+    return text, dur
+
+
+def transcribe_audio_smart(audio_path: Path, cfg: dict[str, Any] | None = None) -> tuple[str, str, str]:
+    cfg = cfg or get_model_settings()
+    ext = audio_path.suffix.lower()
+    if ext in (".txt", ".md"):
+        return audio_path.read_text(encoding="utf-8", errors="replace").strip(), "", "text_file"
+    if ext == ".srt":
+        return parse_srt_to_timestamped_text(audio_path.read_text(encoding="utf-8", errors="replace")), "", "srt_subtitle"
+
+    mode = (cfg.get("asrMode") or "auto").strip()
+    errors: list[str] = []
+
+    if mode in ("auto", "local_whisper"):
+        try:
+            txt, dur = transcribe_via_local_mlx(audio_path)
+            if txt.strip():
+                return txt, dur, "local_mlx_whisper"
+        except Exception as e:
+            errors.append(f"本地 GPU Whisper：{e}")
+            if mode == "local_whisper":
+                raise RuntimeError(f"本地 GPU 转写失败：{e}（请在 Mac 原生终端运行 ./start.sh 或切换云端语音 API）") from e
+
+    if mode in ("auto", "cloud_api"):
+        try:
+            txt, dur = transcribe_via_cloud_api(audio_path, cfg)
+            if txt.strip():
+                return txt, dur, "cloud_whisper_api"
+        except Exception as e:
+            errors.append(f"云端语音 API：{e}")
+
+    raise RuntimeError("音频转写未完成 → " + " ｜ ".join(errors))
+
+
+def _slice_transcript(raw_text: str, max_chars: int = 22000) -> str:
+    t = raw_text.strip()
+    if len(t) <= max_chars:
+        return t
+    part = max_chars // 3
+    mid = max(0, (len(t) - part) // 2)
+    return t[:part] + "\n\n……【中段采样】……\n\n" + t[mid : mid + part] + "\n\n……【后段采样】……\n\n" + t[-part:]
+
+
+def analyze_recording_and_mine_topics(
+    raw_transcript: str,
+    title: str,
+    date_str: str,
+    source_type: str = "recording",
+    speaker_hint: str = "",
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    cfg = cfg or get_model_settings()
+    sampled = _slice_transcript(raw_transcript, max_chars=22000)
+    short_enough = len(raw_transcript) <= 5500
+
+    system_prompt = f"""你是 AI 写稿中心的【每日录音复盘总结官 & 爆款选题识别雷达】。
+请对用户丢进来的当日原始录音逐字稿或文字素材，一次性完成三件事并严格输出为单个 JSON 对象：
+
+1. **多人说话人区分与主讲人识别（`speakers` & `attributed_transcript`）**：
+   - 自动识别录音里有几个说话人角色（结合用户线索：{speaker_hint or '根据拍板权、核心观点输出自动区分主讲人与对话方'}）；
+   - {"在 `attributed_transcript` 中给每段话标上清晰的【主讲人】/【对话方】前缀（保留原时间戳与真话细节）。" if short_enough else "因为录音较长，在 `attributed_transcript` 中按时间顺序列出 6-12 段带【主讲人】/【对话方】标签的关键交锋与金句原话切片。"}
+
+2. **当日录音大白话总结（`summary` & `event_bullets` & `key_facts`）**：
+   - `summary`：80–150 字大白话概括这场录音聊了什么、定了什么结论（严禁公文套话）；
+   - `event_bullets`：3–5 条大白话事件清单（格式：“事件小标题：具体干了啥/什么真数字”），让人一眼回想起今天干了什么；
+   - `key_facts`：本场出现的全部真实数字、成本、价格与硬结论汇总。
+
+3. **自动识别候选口播选题卡（`topics` 数组，识别 4–8 个高价值选题）**：
+   - `duty` 精准归入 `"流量"`（破圈内幕/反常识）、`"人设"`（一线真实踩坑/管理/日常现场）或 `"变现"`（算透产品/业务回本真账）；
+   - `hook_3s`：12–25 字短狠 3 秒开头（直接下判断/甩反差数字，严禁超过 30 字的说明书长句，严禁“前两天跟朋友吃饭”）；
+   - `who_resonates`（谁会对号入座）+ `takeaway`（核心讲哪件真事、看完拿走哪一招），填不出来就淘汰；
+   - `quotes`：摘录 1–2 句主讲人最鲜活的原话；`desensitize_note`：提示写稿需隐去的内部人名或敏感词。
+
+严格按以下 JSON 返回：
+{{
+  "speakers": [
+    {{"label": "主讲人", "role": "核心观点与拍板", "ratio": "75%"}},
+    {{"label": "对话方", "role": "提问与反馈", "ratio": "25%"}}
+  ],
+  "attributed_transcript": "带【主讲人】标签的精校文本或关键原话切片...",
+  "summary": "大白话总结...",
+  "event_bullets": ["事件1：...", "事件2：..."],
+  "key_facts": "关键真数字汇总...",
+  "topics": [
+    {{
+      "duty": "变现",
+      "priority": "S",
+      "formula": "账单拆穿 / 踩坑复盘 等4-6字标签",
+      "title": "一眼看懂核心判断的选题标题（18-36字）",
+      "hook_3s": "12-25字短狠3秒开头！",
+      "who_resonates": "具体什么处境的哪类人会秒停下来",
+      "takeaway": "具体讲哪件真事、算哪笔账、观众拿走哪一招",
+      "source_anchor": "[MM:SS–MM:SS] 或段落位置",
+      "quotes": ["录音原话引用"],
+      "format_rec": "45秒直拍 或 75秒配实证画面",
+      "desensitize_note": "脱敏提醒"
+    }}
+  ]
+}}"""
+
+    user_prompt = f"""【日期】{date_str} ｜ 【标题】{title} ｜ 【类型】{source_type}
+【说话人补充提示】{speaker_hint or '自动识别'}
+
+【录音转写 / 素材全文】
+{sampled}"""
+
+    raw_resp, model_used, elapsed_ms = call_llm(
+        cfg, system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.42, timeout=180
+    )
+    parsed = extract_json_block(raw_resp)
+    if not isinstance(parsed, dict):
+        raise RuntimeError("识别结果不是合法 JSON 对象")
+    parsed["_modelUsed"] = model_used
+    parsed["_elapsedMs"] = elapsed_ms
+    return parsed
+
+
+def rebuild_daily_digest(workspace_id: str, date_str: str) -> dict[str, Any]:
+    ws = sanitize_workspace_id(workspace_id)
+    with get_conn() as conn:
+        recs = conn.execute(
+            "SELECT * FROM recordings WHERE workspace_id = ? AND date = ? ORDER BY id ASC",
+            (ws, date_str),
+        ).fetchall()
+        if not recs:
+            conn.execute("DELETE FROM daily_digests WHERE workspace_id = ? AND date = ?", (ws, date_str))
+            return {"date": date_str, "day_summary": "", "events": []}
+
+        events: list[dict[str, Any]] = []
+        summaries: list[str] = []
+        total_chars = 0
+        for idx, r in enumerate(recs, start=1):
+            total_chars += int(r["char_count"] or 0)
+            dur = f"（{r['duration_label']}）" if r["duration_label"] else ""
+            badge = f"🎙️ 录音 {idx}{dur}" if r["source_type"] == "recording" else f"📝 语料 {idx}{dur}"
+            try:
+                bullets = json.loads(r["events_json"] or "[]")
+            except Exception:
+                bullets = []
+            try:
+                speakers = json.loads(r["speakers_json"] or "[]")
+            except Exception:
+                speakers = []
+
+            events.append(
+                {
+                    "recordingId": r["id"],
+                    "badge": badge,
+                    "title": r["title"],
+                    "summary": r["summary"],
+                    "bullets": bullets or ([r["summary"]] if r["summary"] else []),
+                    "speakers": speakers,
+                    "charCount": r["char_count"],
+                    "asrEngine": r["asr_engine_used"],
+                }
+            )
+            if r["summary"]:
+                summaries.append(f"【{r['title']}】{r['summary']}")
+
+        day_summary = recs[0]["summary"] if len(recs) == 1 else f"今日共 {len(recs)} 份录音语料（{total_chars:,} 字）：" + " ｜ ".join(summaries)
+        conn.execute(
+            """
+            INSERT INTO daily_digests(workspace_id, date, day_summary, events_json, updated_at)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(workspace_id, date) DO UPDATE SET
+                day_summary = excluded.day_summary,
+                events_json = excluded.events_json,
+                updated_at = excluded.updated_at
+            """,
+            (ws, date_str, day_summary[:1800], json.dumps(events, ensure_ascii=False), now_str()),
+        )
+    return {"date": date_str, "day_summary": day_summary[:1800], "events": events}
+
+
+def ingest_recording_pipeline(
+    workspace_id: str,
+    date_str: str,
+    title: str,
+    raw_transcript: str,
+    source_type: str = "recording",
+    audio_rel_path: str = "",
+    duration_label: str = "",
+    speaker_hint: str = "",
+    asr_engine_used: str = "text_paste",
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ws = sanitize_workspace_id(workspace_id)
+    cleaned_raw = (raw_transcript or "").strip()
+    if len(cleaned_raw) < 20:
+        raise ValueError("录音或文字内容过短（不足 20 字）")
+
+    analysis = analyze_recording_and_mine_topics(
+        raw_transcript=cleaned_raw,
+        title=title,
+        date_str=date_str,
+        source_type=source_type,
+        speaker_hint=speaker_hint,
+        cfg=cfg,
+    )
+
+    speakers = analysis.get("speakers") if isinstance(analysis.get("speakers"), list) else []
+    attributed = (analysis.get("attributed_transcript") or "").strip()
+    summary = (analysis.get("summary") or "").strip()
+    bullets = analysis.get("event_bullets") if isinstance(analysis.get("event_bullets"), list) else []
+    key_facts = (analysis.get("key_facts") or "").strip()
+    mined_topics = analysis.get("topics") if isinstance(analysis.get("topics"), list) else []
+    char_count = len(re.sub(r"\s+", "", cleaned_raw))
+
+    inserted_topics: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO recordings(
+                workspace_id, date, title, source_type, audio_rel_path, duration_label,
+                speaker_hint, raw_transcript, attributed_transcript, speakers_json,
+                summary, events_json, key_facts, char_count, asr_engine_used, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ws,
+                date_str,
+                title,
+                source_type,
+                audio_rel_path,
+                duration_label,
+                speaker_hint,
+                cleaned_raw,
+                attributed,
+                json.dumps(speakers, ensure_ascii=False),
+                summary,
+                json.dumps(bullets, ensure_ascii=False),
+                key_facts,
+                char_count,
+                asr_engine_used,
+                now_str(),
+            ),
+        )
+        recording_id = int(cur.lastrowid)
+        cnt_row = conn.execute("SELECT COUNT(*) AS c FROM topics WHERE workspace_id = ?", (ws,)).fetchone()
+        next_seq = int(cnt_row["c"] if cnt_row else 0) + 1
+
+        for item in mined_topics:
+            if not isinstance(item, dict) or not (item.get("title") or "").strip():
+                continue
+            duty_raw = (item.get("duty") or "流量").strip()
+            duty = "变现" if "变现" in duty_raw else ("人设" if "人设" in duty_raw else "流量")
+            code = f"#{next_seq:03d}"
+            next_seq += 1
+            quotes = item.get("quotes") if isinstance(item.get("quotes"), list) else []
+            quotes_norm = [
+                q if isinstance(q, dict) else {"file": title, "range": item.get("source_anchor", ""), "text": str(q)}
+                for q in quotes
+                if q
+            ]
+            t_cur = conn.execute(
+                """
+                INSERT INTO topics(
+                    workspace_id, recording_id, date, code, duty, priority, formula,
+                    title, hook_3s, who_resonates, takeaway, identity_anchor,
+                    quotes_json, source_anchor, format_rec, desensitize_note, status, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 'candidate', ?)
+                """,
+                (
+                    ws,
+                    recording_id,
+                    date_str,
+                    code,
+                    duty,
+                    (item.get("priority") or "A").strip()[:4],
+                    (item.get("formula") or "🎙️ 录音识别").strip(),
+                    (item.get("title") or "").strip(),
+                    (item.get("hook_3s") or "").strip(),
+                    (item.get("who_resonates") or "").strip(),
+                    (item.get("takeaway") or "").strip(),
+                    json.dumps(quotes_norm, ensure_ascii=False),
+                    (item.get("source_anchor") or "").strip(),
+                    (item.get("format_rec") or "45-60秒口播").strip(),
+                    (item.get("desensitize_note") or "").strip(),
+                    now_str(),
+                ),
+            )
+            inserted_topics.append({"id": int(t_cur.lastrowid), "code": code, "duty": duty, "title": item["title"]})
+
+    digest = rebuild_daily_digest(ws, date_str)
+    return {
+        "recordingId": recording_id,
+        "date": date_str,
+        "title": title,
+        "charCount": char_count,
+        "topicsCreated": len(inserted_topics),
+        "digest": digest,
+    }

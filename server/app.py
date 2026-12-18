@@ -1,0 +1,1011 @@
+#!/usr/bin/env python3
+"""
+Koubo Studio Enterprise v2 · 免登录直进 + 多口吻/风格 Skill 基因插拔融合服务端（app.py）
+- 打开网址直接进工具，基于前端 `X-Workspace-Id` 自动隔离每个人上传的录音、拆出的选题与本地私有 Skill 基因库；
+- 支持批量上传多个本地 `.md` / `SKILL.md` / `.txt` / `.json` 基因文件、贴样稿/描述一键炼制新基因、一键导出 `.skill.md`；
+- 生成时动态将「我们原本的基础写稿 Skill」+「本次选定植入的 1~N 枚口吻/电影感 Skill 基因」融合流式出稿，并自动二次回炉清零 AI 腔硬伤。
+"""
+
+from __future__ import annotations
+
+import argparse
+import email.parser
+import email.policy
+import json
+import mimetypes
+import re
+import sys
+import traceback
+import urllib.parse
+from datetime import datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from server.ai_linter import lint_script
+from server.asr_engine import (
+    ingest_recording_pipeline,
+    rebuild_daily_digest,
+    transcribe_audio_smart,
+)
+from server.db import (
+    PROJECT_ROOT,
+    get_conn,
+    get_model_settings,
+    mask_secret,
+    now_str,
+    sanitize_workspace_id,
+    set_system_setting,
+    workspace_private_dir,
+)
+from server.llm_client import list_remote_models, normalize_base_url, stream_llm
+from server.seed_migration import ensure_workspace_starter_demo, seed_all_if_needed
+from server.skill_engine import (
+    GENE_COLORS,
+    build_fusion_writing_prompts,
+    distill_new_skill_gene,
+    export_gene_as_markdown,
+    generate_broll_pack,
+    get_all_base_skills,
+    get_genes_by_ids,
+    list_available_genes,
+    mechanical_punct_cleanup,
+    parse_generated_draft_output,
+    parse_uploaded_skill_gene,
+    resolve_active_base_skills,
+    surgical_de_ai_refine,
+)
+
+WEB_DIR = PROJECT_ROOT / "web"
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+
+
+def parse_multipart_multi(content_type: str, raw_body: bytes) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """解析 multipart/form-data，支持同时上传多个文件（如批量拖入 10 个本地 SKILL.md）。"""
+    header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+    msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header_bytes + raw_body)
+    fields: dict[str, str] = {}
+    files: list[dict[str, Any]] = []
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if filename:
+            files.append(
+                {
+                    "field": name,
+                    "filename": filename,
+                    "content_type": part.get_content_type(),
+                    "bytes": payload,
+                }
+            )
+        else:
+            fields[name] = payload.decode("utf-8", errors="replace")
+    return fields, files
+
+
+def serialize_draft_row(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    for jf, target in (
+        ("gene_ids_json", "gene_ids"),
+        ("alt_hooks_json", "alt_hooks"),
+        ("lint_hard_json", "lint_hard"),
+        ("lint_warn_json", "lint_warn"),
+    ):
+        try:
+            d[target] = json.loads(d.get(jf) or "[]")
+        except Exception:
+            d[target] = []
+    return d
+
+
+def serialize_topic_row(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["quotes"] = json.loads(d.get("quotes_json") or "[]")
+    except Exception:
+        d["quotes"] = []
+    return d
+
+
+class StudioRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} - {fmt % args}\n")
+
+    def _ws_id(self, qs: dict[str, list[str]] | None = None) -> str:
+        hdr = self.headers.get("X-Workspace-Id") or ""
+        if not hdr and qs:
+            hdr = (qs.get("ws") or [""])[0]
+        return sanitize_workspace_id(hdr)
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_body_bytes(self, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length < 0 or length > max_bytes:
+            raise ValueError("请求数据体积超出限制")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _read_json(self) -> dict[str, Any]:
+        raw = self._read_body_bytes(max_bytes=15 * 1024 * 1024)
+        return json.loads(raw.decode("utf-8")) if raw else {}
+
+    def _check_admin_passcode(self, body: dict[str, Any]) -> bool:
+        cfg = get_model_settings()
+        expected = (cfg.get("adminPasscode") or "matisse888").strip()
+        supplied = (body.get("adminPasscode") or self.headers.get("X-Admin-Passcode") or "").strip()
+        return supplied == expected
+
+    def _serve_static(self, rel_path: str) -> None:
+        clean = rel_path.lstrip("/") or "index.html"
+        if ".." in clean:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "非法路径"})
+            return
+        target = (WEB_DIR / clean).resolve()
+        if target.is_dir() and (target / "index.html").is_file():
+            if not rel_path.endswith("/"):
+                self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                self.send_header("Location", rel_path + "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            target = target / "index.html"
+        if not str(target).startswith(str(WEB_DIR.resolve())) or not target.is_file():
+            target = WEB_DIR / "index.html"
+        data = target.read_bytes()
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ---------------- GET ----------------
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if not path.startswith("/api/"):
+            self._serve_static(path)
+            return
+
+        try:
+            ws = self._ws_id(qs)
+            ensure_workspace_starter_demo(ws)
+
+            if path == "/api/bootstrap":
+                cfg = get_model_settings()
+                base_skills = get_all_base_skills()
+                genes = list_available_genes(ws)
+                with get_conn() as conn:
+                    days = [
+                        dict(r)
+                        for r in conn.execute(
+                            """
+                            SELECT d.date, d.day_summary,
+                                   (SELECT COUNT(*) FROM recordings r WHERE r.workspace_id = d.workspace_id AND r.date = d.date) AS recording_count,
+                                   (SELECT COUNT(*) FROM topics t WHERE t.workspace_id = d.workspace_id AND t.date = d.date) AS topic_count
+                            FROM daily_digests d
+                            WHERE d.workspace_id = ?
+                            ORDER BY d.date DESC
+                            """,
+                            (ws,),
+                        ).fetchall()
+                    ]
+                    drafts = [
+                        serialize_draft_row(r)
+                        for r in conn.execute(
+                            "SELECT * FROM drafts WHERE workspace_id = ? ORDER BY id DESC LIMIT 60",
+                            (ws,),
+                        ).fetchall()
+                    ]
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "workspaceId": ws,
+                        "engineStatus": {
+                            "hasApiKey": bool((cfg.get("apiKey") or "").strip()),
+                            "apiKeyMasked": mask_secret(cfg.get("apiKey", "")),
+                            "provider": cfg.get("provider", "openai_compat"),
+                            "baseUrl": cfg.get("baseUrl", ""),
+                            "model": cfg.get("model", ""),
+                            "asrMode": cfg.get("asrMode", "auto"),
+                            "asrBaseUrl": cfg.get("asrBaseUrl", ""),
+                            "asrModel": cfg.get("asrModel", "whisper-1"),
+                        },
+                        "baseSkills": base_skills,
+                        "genes": genes,
+                        "days": days,
+                        "drafts": drafts,
+                    },
+                )
+                return
+
+            if path == "/api/day":
+                date_str = (qs.get("date") or [""])[0].strip()
+                with get_conn() as conn:
+                    if not date_str:
+                        latest = conn.execute(
+                            "SELECT date FROM daily_digests WHERE workspace_id = ? ORDER BY date DESC LIMIT 1",
+                            (ws,),
+                        ).fetchone()
+                        date_str = latest["date"] if latest else datetime.now().strftime("%Y-%m-%d")
+
+                    dig_row = conn.execute(
+                        "SELECT * FROM daily_digests WHERE workspace_id = ? AND date = ?",
+                        (ws, date_str),
+                    ).fetchone()
+                    digest = {"date": date_str, "day_summary": "", "events": []}
+                    if dig_row:
+                        try:
+                            evs = json.loads(dig_row["events_json"] or "[]")
+                        except Exception:
+                            evs = []
+                        digest = {"date": date_str, "day_summary": dig_row["day_summary"], "events": evs}
+
+                    topic_rows = conn.execute(
+                        "SELECT * FROM topics WHERE workspace_id = ? AND date = ? ORDER BY id ASC",
+                        (ws, date_str),
+                    ).fetchall()
+                    topics = [serialize_topic_row(t) for t in topic_rows]
+
+                self._send_json(HTTPStatus.OK, {"ok": True, "date": date_str, "digest": digest, "topics": topics})
+                return
+
+            m_rec = re.match(r"^/api/recordings/(\d+)$", path)
+            if m_rec:
+                rid = int(m_rec.group(1))
+                with get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                if not row:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该录音"})
+                    return
+                rd = dict(row)
+                try:
+                    rd["speakers"] = json.loads(rd.get("speakers_json") or "[]")
+                except Exception:
+                    rd["speakers"] = []
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rd})
+                return
+
+            m_gene_exp = re.match(r"^/api/genes/(\d+)/export$", path)
+            if m_gene_exp:
+                gid = int(m_gene_exp.group(1))
+                genes = get_genes_by_ids(ws, [gid])
+                if not genes:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该 Skill 基因"})
+                    return
+                g = genes[0]
+                md_str = export_gene_as_markdown(g)
+                safe_fname = urllib.parse.quote(f"{g['name']}.skill.md")
+                raw = md_str.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{safe_fname}")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(e)})
+
+    # ---------------- POST ----------------
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        ws = self._ws_id()
+
+        try:
+            # 1. Recording & Text Ingestion
+            if path == "/api/ingest/text":
+                body = self._read_json()
+                date_str = (body.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                title = (body.get("title") or f"{date_str} 录音复盘").strip()
+                res = ingest_recording_pipeline(
+                    workspace_id=ws,
+                    date_str=date_str,
+                    title=title,
+                    raw_transcript=body.get("rawText") or "",
+                    source_type=(body.get("sourceType") or "recording").strip(),
+                    speaker_hint=(body.get("speakerHint") or "").strip(),
+                    asr_engine_used="text_paste",
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
+                return
+
+            if path == "/api/ingest/upload":
+                ctype = self.headers.get("Content-Type") or ""
+                raw_bytes = self._read_body_bytes(max_bytes=MAX_UPLOAD_BYTES)
+                fields, files = parse_multipart_multi(ctype, raw_bytes)
+                if not files:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "未收到音频或文本文件"})
+                    return
+                up = files[0]
+                orig_name = Path(up["filename"]).name
+                safe_name = re.sub(r"[^\w.\-\u4e00-\u9fa5]+", "_", orig_name)
+                date_str = (fields.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                title = (fields.get("title") or Path(orig_name).stem).strip()
+                speaker_hint = (fields.get("speakerHint") or "").strip()
+
+                audio_dir = workspace_private_dir(ws) / "audio"
+                saved_path = audio_dir / f"{date_str}_{int(datetime.now().timestamp())}_{safe_name}"
+                saved_path.write_bytes(up["bytes"])
+
+                transcript_txt, dur_label, engine_used = transcribe_audio_smart(saved_path)
+                res = ingest_recording_pipeline(
+                    workspace_id=ws,
+                    date_str=date_str,
+                    title=title,
+                    raw_transcript=transcript_txt,
+                    source_type="recording",
+                    audio_rel_path=str(saved_path.relative_to(PROJECT_ROOT)),
+                    duration_label=dur_label,
+                    speaker_hint=speaker_hint,
+                    asr_engine_used=engine_used,
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "result": res})
+                return
+
+            if path == "/api/topics/custom":
+                body = self._read_json()
+                title = (body.get("title") or "").strip()
+                if not title:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请填写选题标题"})
+                    return
+                date_str = (body.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                duty = body.get("duty") if body.get("duty") in ("流量", "人设", "变现") else "流量"
+                with get_conn() as conn:
+                    cnt = conn.execute("SELECT COUNT(*) AS c FROM topics WHERE workspace_id = ?", (ws,)).fetchone()["c"]
+                    code = f"#{int(cnt) + 1:03d}"
+                    cur = conn.execute(
+                        """
+                        INSERT INTO topics(
+                            workspace_id, recording_id, date, code, duty, priority, formula,
+                            title, hook_3s, who_resonates, takeaway, quotes_json,
+                            source_anchor, format_rec, status, created_at
+                        ) VALUES(?, NULL, ?, ?, ?, 'S', '💬 手动命题', ?, ?, ?, ?, '[]', '手动创建', '45-60秒口播', 'candidate', ?)
+                        """,
+                        (
+                            ws,
+                            date_str,
+                            code,
+                            duty,
+                            title,
+                            (body.get("hook_3s") or "").strip(),
+                            (body.get("who_resonates") or "").strip(),
+                            (body.get("takeaway") or "").strip(),
+                            now_str(),
+                        ),
+                    )
+                    row = conn.execute("SELECT * FROM topics WHERE id = ?", (cur.lastrowid,)).fetchone()
+                self._send_json(HTTPStatus.OK, {"ok": True, "topic": serialize_topic_row(row)})
+                return
+
+            # 2. Skill Gene Upload (Batch files!), Distill, Create/Edit & Delete
+            if path == "/api/genes/upload":
+                ctype = self.headers.get("Content-Type") or ""
+                raw_bytes = self._read_body_bytes(max_bytes=30 * 1024 * 1024)
+                fields, files = parse_multipart_multi(ctype, raw_bytes)
+                if not files:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请选择至少 1 个本地 Skill 文件（.md / .txt / .json）"})
+                    return
+
+                share_global = (fields.get("shareGlobal") or "").lower() == "true"
+                mode = (fields.get("uploadMode") or "direct").strip()  # "direct" | "distill"
+                created_genes: list[dict[str, Any]] = []
+
+                with get_conn() as conn:
+                    for f in files:
+                        raw_txt = f["bytes"].decode("utf-8", errors="replace").strip()
+                        if not raw_txt:
+                            continue
+                        if mode == "distill":
+                            dist = distill_new_skill_gene(
+                                samples_or_brief=raw_txt,
+                                desired_name=Path(f["filename"]).stem,
+                            )
+                            parsed_g = {
+                                "name": dist.get("name") or Path(f["filename"]).stem,
+                                "category": dist.get("category") or "persona",
+                                "tagline": dist.get("tagline") or "",
+                                "tone_keywords": dist.get("tone_keywords") or "",
+                                "taboo_words": dist.get("taboo_words") or "",
+                                "content_md": dist.get("content_md") or raw_txt,
+                                "samples": [{"title": f["filename"], "body": raw_txt[:800]}],
+                                "source_filename": f["filename"],
+                            }
+                        else:
+                            parsed_g = parse_uploaded_skill_gene(f["filename"], raw_txt)
+
+                        color = GENE_COLORS.get(parsed_g["category"], "#176C6B")
+                        cur = conn.execute(
+                            """
+                            INSERT INTO skill_genes(
+                                workspace_id, is_preset, is_shared, name, category, badge_color,
+                                tagline, tone_keywords, taboo_words, content_md, samples_json,
+                                source_filename, created_at, updated_at
+                            ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                ws,
+                                1 if share_global else 0,
+                                parsed_g["name"],
+                                parsed_g["category"],
+                                color,
+                                parsed_g["tagline"],
+                                parsed_g["tone_keywords"],
+                                parsed_g["taboo_words"],
+                                parsed_g["content_md"],
+                                json.dumps(parsed_g.get("samples") or [], ensure_ascii=False),
+                                parsed_g["source_filename"],
+                                now_str(),
+                                now_str(),
+                            ),
+                        )
+                        row = conn.execute("SELECT * FROM skill_genes WHERE id = ?", (cur.lastrowid,)).fetchone()
+                        created_genes.append(dict(row))
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "created": created_genes,
+                        "genes": list_available_genes(ws),
+                    },
+                )
+                return
+
+            if path == "/api/genes/distill":
+                body = self._read_json()
+                dist = distill_new_skill_gene(
+                    samples_or_brief=body.get("samplesOrBrief") or "",
+                    desired_name=body.get("name") or "",
+                    category_hint=body.get("category") or "persona",
+                )
+                share_global = bool(body.get("shareGlobal"))
+                cat = dist.get("category") if dist.get("category") in ("persona", "cinematic", "scene") else "persona"
+                color = GENE_COLORS.get(cat, "#D9642A")
+                with get_conn() as conn:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO skill_genes(
+                            workspace_id, is_preset, is_shared, name, category, badge_color,
+                            tagline, tone_keywords, taboo_words, content_md, samples_json,
+                            source_filename, created_at, updated_at
+                        ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'ai_distilled.skill.md', ?, ?)
+                        """,
+                        (
+                            ws,
+                            1 if share_global else 0,
+                            (dist.get("name") or "新炼制口吻基因")[:48],
+                            cat,
+                            color,
+                            (dist.get("tagline") or "")[:140],
+                            (dist.get("tone_keywords") or "")[:180],
+                            (dist.get("taboo_words") or "")[:180],
+                            (dist.get("content_md") or "").strip(),
+                            now_str(),
+                            now_str(),
+                        ),
+                    )
+                    new_id = int(cur.lastrowid)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "newGeneId": new_id, "genes": list_available_genes(ws)},
+                )
+                return
+
+            if path == "/api/genes/save":
+                body = self._read_json()
+                gid = body.get("id")
+                name = (body.get("name") or "").strip()
+                content_md = (body.get("content_md") or "").strip()
+                if not name or not content_md:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "基因名称与规则内容不能为空"})
+                    return
+                cat = body.get("category") if body.get("category") in ("persona", "cinematic", "scene", "uploaded") else "persona"
+                color = GENE_COLORS.get(cat, "#D9642A")
+                share_global = 1 if body.get("is_shared") else 0
+
+                with get_conn() as conn:
+                    if gid:
+                        existing = conn.execute("SELECT * FROM skill_genes WHERE id = ?", (int(gid),)).fetchone()
+                        if existing and existing["workspace_id"] == ws:
+                            conn.execute(
+                                """
+                                UPDATE skill_genes
+                                SET name = ?, category = ?, badge_color = ?, tagline = ?,
+                                    tone_keywords = ?, taboo_words = ?, content_md = ?, is_shared = ?, updated_at = ?
+                                WHERE id = ? AND workspace_id = ?
+                                """,
+                                (
+                                    name[:48],
+                                    cat,
+                                    color,
+                                    (body.get("tagline") or "").strip(),
+                                    (body.get("tone_keywords") or "").strip(),
+                                    (body.get("taboo_words") or "").strip(),
+                                    content_md,
+                                    share_global,
+                                    now_str(),
+                                    int(gid),
+                                    ws,
+                                ),
+                            )
+                            saved_id = int(gid)
+                        else:
+                            # Fork preset/shared gene into user's own workspace
+                            cur = conn.execute(
+                                """
+                                INSERT INTO skill_genes(
+                                    workspace_id, is_preset, is_shared, name, category, badge_color,
+                                    tagline, tone_keywords, taboo_words, content_md, samples_json,
+                                    source_filename, created_at, updated_at
+                                ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'custom.skill.md', ?, ?)
+                                """,
+                                (
+                                    ws,
+                                    share_global,
+                                    f"{name[:40]} (我的副本)",
+                                    cat,
+                                    color,
+                                    (body.get("tagline") or "").strip(),
+                                    (body.get("tone_keywords") or "").strip(),
+                                    (body.get("taboo_words") or "").strip(),
+                                    content_md,
+                                    now_str(),
+                                    now_str(),
+                                ),
+                            )
+                            saved_id = int(cur.lastrowid)
+                    else:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO skill_genes(
+                                workspace_id, is_preset, is_shared, name, category, badge_color,
+                                tagline, tone_keywords, taboo_words, content_md, samples_json,
+                                source_filename, created_at, updated_at
+                            ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'custom.skill.md', ?, ?)
+                            """,
+                            (
+                                ws,
+                                share_global,
+                                name[:48],
+                                cat,
+                                color,
+                                (body.get("tagline") or "").strip(),
+                                (body.get("tone_keywords") or "").strip(),
+                                (body.get("taboo_words") or "").strip(),
+                                content_md,
+                                now_str(),
+                                now_str(),
+                            ),
+                        )
+                        saved_id = int(cur.lastrowid)
+                self._send_json(HTTPStatus.OK, {"ok": True, "savedGeneId": saved_id, "genes": list_available_genes(ws)})
+                return
+
+            m_gene_del = re.match(r"^/api/genes/(\d+)/delete$", path)
+            if m_gene_del:
+                gid = int(m_gene_del.group(1))
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM skill_genes WHERE id = ? AND workspace_id = ? AND is_preset = 0", (gid, ws))
+                self._send_json(HTTPStatus.OK, {"ok": True, "genes": list_available_genes(ws)})
+                return
+
+            # 3. Live Lint, Dual-Skill Fusion Streaming Generation & Gate 3 B-roll
+            if path == "/api/lint":
+                body = self._read_json()
+                gene_ids = body.get("geneIds") or []
+                genes = get_genes_by_ids(ws, gene_ids)
+                extra_taboos: list[str] = []
+                for g in genes:
+                    for tok in re.split(r"[、，,/|\s]+", g.get("taboo_words") or ""):
+                        t = tok.strip().strip("「」“”\"'")
+                        if 2 <= len(t) <= 8:
+                            extra_taboos.append(t)
+                res = lint_script(body.get("text") or "", extra_taboos=extra_taboos)
+                self._send_json(HTTPStatus.OK, {"ok": True, "lint": res})
+                return
+
+            if path == "/api/drafts/stream":
+                body = self._read_json()
+                self._handle_stream_fusion_draft(ws, body)
+                return
+
+            m_dr_save = re.match(r"^/api/drafts/(\d+)/save$", path)
+            if m_dr_save:
+                did = int(m_dr_save.group(1))
+                body = self._read_json()
+                new_text = (body.get("bodyText") or "").strip()
+                new_title = (body.get("title") or "").strip()
+                lint_res = lint_script(new_text)
+                with get_conn() as conn:
+                    ex = conn.execute("SELECT * FROM drafts WHERE id = ? AND workspace_id = ?", (did, ws)).fetchone()
+                    if not ex:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "稿件不存在"})
+                        return
+                    conn.execute(
+                        """
+                        UPDATE drafts SET title = ?, body_text = ?, char_count = ?, est_seconds = ?,
+                        lint_hard_json = ?, lint_warn_json = ? WHERE id = ? AND workspace_id = ?
+                        """,
+                        (
+                            new_title or ex["title"],
+                            new_text,
+                            lint_res["charCount"],
+                            lint_res["estSeconds"],
+                            json.dumps(lint_res["hard"], ensure_ascii=False),
+                            json.dumps(lint_res["warn"], ensure_ascii=False),
+                            did,
+                            ws,
+                        ),
+                    )
+                    upd = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+                self._send_json(HTTPStatus.OK, {"ok": True, "draft": serialize_draft_row(upd), "lint": lint_res})
+                return
+
+            m_dr_absorb = re.match(r"^/api/drafts/(\d+)/absorb-to-gene$", path)
+            if m_dr_absorb:
+                did = int(m_dr_absorb.group(1))
+                body = self._read_json()
+                target_gid = int(body.get("geneId") or 0)
+                with get_conn() as conn:
+                    dr = conn.execute("SELECT * FROM drafts WHERE id = ? AND workspace_id = ?", (did, ws)).fetchone()
+                    gene = conn.execute("SELECT * FROM skill_genes WHERE id = ?", (target_gid,)).fetchone()
+                    if not dr or not gene:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到目标稿件或 Skill 基因"})
+                        return
+                    try:
+                        samples = json.loads(gene["samples_json"] or "[]")
+                    except Exception:
+                        samples = []
+                    samples = [s for s in samples if s.get("title") != dr["title"]]
+                    samples.append({"title": dr["title"], "body": dr["body_text"][:1400]})
+                    samples = samples[-6:]
+
+                    if gene["workspace_id"] == ws:
+                        conn.execute(
+                            "UPDATE skill_genes SET samples_json = ?, updated_at = ? WHERE id = ?",
+                            (json.dumps(samples, ensure_ascii=False), now_str(), target_gid),
+                        )
+                        final_gid = target_gid
+                    else:
+                        # Fork preset into user's own custom gene with this absorbed sample
+                        cur = conn.execute(
+                            """
+                            INSERT INTO skill_genes(
+                                workspace_id, is_preset, is_shared, name, category, badge_color,
+                                tagline, tone_keywords, taboo_words, content_md, samples_json,
+                                source_filename, created_at, updated_at
+                            ) VALUES(?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'absorbed.skill.md', ?, ?)
+                            """,
+                            (
+                                ws,
+                                f"{gene['name']} (我的进化版)",
+                                gene["category"],
+                                gene["badge_color"],
+                                gene["tagline"],
+                                gene["tone_keywords"],
+                                gene["taboo_words"],
+                                gene["content_md"],
+                                json.dumps(samples, ensure_ascii=False),
+                                now_str(),
+                                now_str(),
+                            ),
+                        )
+                        final_gid = int(cur.lastrowid)
+                self._send_json(HTTPStatus.OK, {"ok": True, "geneId": final_gid, "genes": list_available_genes(ws)})
+                return
+
+            m_dr_broll = re.match(r"^/api/drafts/(\d+)/broll$", path)
+            if m_dr_broll:
+                did = int(m_dr_broll.group(1))
+                with get_conn() as conn:
+                    dr = conn.execute("SELECT * FROM drafts WHERE id = ? AND workspace_id = ?", (did, ws)).fetchone()
+                    if not dr:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该稿件"})
+                        return
+                    tp = None
+                    if dr["topic_id"]:
+                        trow = conn.execute("SELECT * FROM topics WHERE id = ?", (dr["topic_id"],)).fetchone()
+                        tp = dict(trow) if trow else None
+                md = generate_broll_pack(draft=dict(dr), topic=tp)
+                with get_conn() as conn:
+                    conn.execute("UPDATE drafts SET broll_pack_md = ? WHERE id = ?", (md, did))
+                    upd = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+                self._send_json(HTTPStatus.OK, {"ok": True, "draft": serialize_draft_row(upd)})
+                return
+
+            # 4. Base Skill & Global Gateway Settings (Protected by Admin Passcode)
+            if path == "/api/settings/model":
+                body = self._read_json()
+                if not self._check_admin_passcode(body):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "管理员口令错误（默认口令 matisse888）"})
+                    return
+                cfg = get_model_settings()
+                for k in ("provider", "model", "asrMode", "asrModel"):
+                    if k in body and isinstance(body[k], str):
+                        cfg[k] = body[k].strip()
+                if "baseUrl" in body and isinstance(body["baseUrl"], str):
+                    cfg["baseUrl"] = normalize_base_url(body["baseUrl"])
+                if "asrBaseUrl" in body and isinstance(body["asrBaseUrl"], str):
+                    cfg["asrBaseUrl"] = normalize_base_url(body["asrBaseUrl"])
+                if isinstance(body.get("apiKey"), str) and body["apiKey"].strip():
+                    cfg["apiKey"] = body["apiKey"].strip()
+                if isinstance(body.get("newAdminPasscode"), str) and len(body["newAdminPasscode"].strip()) >= 4:
+                    cfg["adminPasscode"] = body["newAdminPasscode"].strip()
+                set_system_setting("model_settings", cfg)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "hasApiKey": bool(cfg.get("apiKey")), "apiKeyMasked": mask_secret(cfg.get("apiKey", ""))},
+                )
+                return
+
+            if path == "/api/settings/probe-models":
+                body = self._read_json()
+                cfg = get_model_settings()
+                base = normalize_base_url(body.get("baseUrl") or cfg.get("baseUrl") or "")
+                key = (body.get("apiKey") or "").strip() or cfg.get("apiKey", "")
+                models = list_remote_models(base, key)
+                self._send_json(HTTPStatus.OK, {"ok": True, "models": models})
+                return
+
+            if path == "/api/settings/base-skills":
+                body = self._read_json()
+                if not self._check_admin_passcode(body):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "修改原本基础 Skill 需输入管理员口令"})
+                    return
+                sk_id = body.get("id")
+                name = (body.get("name") or "").strip()
+                content_md = (body.get("content_md") or "").strip()
+                cat = body.get("category") if body.get("category") in ("locked", "default_on", "optional") else "default_on"
+                desc = (body.get("description") or "").strip()
+                if not name or not content_md:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "基础 Skill 名称与内容不能为空"})
+                    return
+                with get_conn() as conn:
+                    if sk_id:
+                        conn.execute(
+                            "UPDATE base_skills SET name=?, category=?, description=?, content_md=?, updated_at=? WHERE id=?",
+                            (name, cat, desc, content_md, now_str(), int(sk_id)),
+                        )
+                    else:
+                        slug = f"base-{int(datetime.now().timestamp())}"
+                        conn.execute(
+                            "INSERT INTO base_skills(slug, name, category, description, content_md, sort_order, is_enabled, updated_at) VALUES(?,?,?, ?,?,50,1,?)",
+                            (slug, name, cat, desc, content_md, now_str()),
+                        )
+                self._send_json(HTTPStatus.OK, {"ok": True, "baseSkills": get_all_base_skills()})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(e)})
+
+    # ---------------- SSE Dual-Skill Fusion Generator ----------------
+
+    def _handle_stream_fusion_draft(self, ws: str, body: dict[str, Any]) -> None:
+        topic_id = body.get("topicId")
+        gene_ids = body.get("geneIds") or []
+        enabled_base_slugs = body.get("enabledBaseSlugs")
+        user_note = (body.get("userNote") or "").strip()
+        revise_prev = (body.get("revisePreviousText") or "").strip()
+        revise_inst = (body.get("reviseInstruction") or "").strip()
+        auto_refine_flag = bool(body.get("autoRefine", True))
+
+        topic: dict[str, Any] = {}
+        recording_context = ""
+        with get_conn() as conn:
+            if topic_id:
+                trow = conn.execute(
+                    "SELECT * FROM topics WHERE id = ? AND workspace_id = ?", (int(topic_id), ws)
+                ).fetchone()
+                if not trow:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到选中的选题"})
+                    return
+                topic = dict(trow)
+                if topic.get("recording_id"):
+                    rrow = conn.execute(
+                        "SELECT summary, key_facts, attributed_transcript FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (topic["recording_id"], ws),
+                    ).fetchone()
+                    if rrow:
+                        recording_context = (
+                            f"录音摘要：{rrow['summary']}\n关键事实：{rrow['key_facts']}\n"
+                            f"{(rrow['attributed_transcript'] or '')[:1200]}"
+                        )
+            else:
+                topic = {
+                    "id": None,
+                    "code": "自由命题",
+                    "date": (body.get("date") or datetime.now().strftime("%Y-%m-%d")).strip(),
+                    "duty": body.get("duty") or "流量",
+                    "title": (body.get("title") or "未命名口播稿").strip(),
+                    "hook_3s": (body.get("hook_3s") or "").strip(),
+                    "who_resonates": "",
+                    "takeaway": (body.get("takeaway") or "").strip(),
+                }
+
+        cfg = get_model_settings()
+        active_base = resolve_active_base_skills(enabled_base_slugs)
+        implanted_genes = get_genes_by_ids(ws, gene_ids)
+
+        sys_p, usr_p, extra_taboos, gene_label = build_fusion_writing_prompts(
+            active_base_skills=active_base,
+            implanted_genes=implanted_genes,
+            topic=topic,
+            recording_context=recording_context,
+            user_note=user_note,
+            revise_prev=revise_prev,
+            revise_inst=revise_inst,
+        )
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def emit_sse(ev: str, obj: dict[str, Any]) -> None:
+            self.wfile.write(f"event: {ev}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            emit_sse(
+                "stage",
+                {
+                    "stage": "fusing",
+                    "message": f"正在融合【原本基础 Skill ×{len(active_base)}】+【植入基因：{gene_label}】流式生成…",
+                },
+            )
+            gen = stream_llm(cfg, system_prompt=sys_p, user_prompt=usr_p)
+            chunks: list[str] = []
+            model_used = cfg.get("model", "")
+            elapsed_ms = 0
+            while True:
+                try:
+                    delta = next(gen)
+                    chunks.append(delta)
+                    emit_sse("delta", {"text": delta})
+                except StopIteration as stop:
+                    if stop.value:
+                        _, model_used, elapsed_ms = stop.value
+                    break
+
+            hooks, body_clean = parse_generated_draft_output("".join(chunks))
+            body_clean = mechanical_punct_cleanup(body_clean)
+            lint_res = lint_script(body_clean, extra_taboos=extra_taboos)
+
+            auto_refined = 0
+            refine_log = ""
+            if auto_refine_flag and lint_res["hardCount"] > 0:
+                emit_sse(
+                    "stage",
+                    {
+                        "stage": "refining",
+                        "message": f"检出 {lint_res['hardCount']} 处 AI 腔硬伤，正在保持【{gene_label}】口吻自动二次回炉清零…",
+                    },
+                )
+                refined_body, rlog = surgical_de_ai_refine(
+                    body_text=body_clean,
+                    hard_hits=lint_res["hard"],
+                    gene_label=gene_label,
+                    cfg=cfg,
+                )
+                new_lint = lint_script(refined_body, extra_taboos=extra_taboos)
+                if new_lint["hardCount"] <= lint_res["hardCount"]:
+                    body_clean = refined_body
+                    lint_res = new_lint
+                    auto_refined = 1
+                    refine_log = rlog
+
+            with get_conn() as conn:
+                tid_val = int(topic["id"]) if topic.get("id") else None
+                if tid_val:
+                    vrow = conn.execute(
+                        "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND topic_id = ?",
+                        (ws, tid_val),
+                    ).fetchone()
+                    version = int(vrow["mv"] or 0) + 1
+                    conn.execute("UPDATE topics SET status = 'drafted' WHERE id = ? AND workspace_id = ?", (tid_val, ws))
+                else:
+                    vrow = conn.execute(
+                        "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND title = ?",
+                        (ws, topic["title"]),
+                    ).fetchone()
+                    version = int(vrow["mv"] or 0) + 1
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO drafts(
+                        workspace_id, topic_id, date, duty, title, version,
+                        gene_label, gene_ids_json, alt_hooks_json, body_text,
+                        char_count, est_seconds, lint_hard_json, lint_warn_json,
+                        auto_refined, refine_log, broll_pack_md, user_note,
+                        revise_instruction, model_used, elapsed_ms, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ws,
+                        tid_val,
+                        topic.get("date") or datetime.now().strftime("%Y-%m-%d"),
+                        topic.get("duty") or "流量",
+                        topic.get("title") or "口播成稿",
+                        version,
+                        gene_label,
+                        json.dumps([g["id"] for g in implanted_genes], ensure_ascii=False),
+                        json.dumps(hooks, ensure_ascii=False),
+                        body_clean,
+                        lint_res["charCount"],
+                        lint_res["estSeconds"],
+                        json.dumps(lint_res["hard"], ensure_ascii=False),
+                        json.dumps(lint_res["warn"], ensure_ascii=False),
+                        auto_refined,
+                        refine_log,
+                        user_note,
+                        revise_inst,
+                        model_used,
+                        elapsed_ms,
+                        now_str(),
+                    ),
+                )
+                saved = conn.execute("SELECT * FROM drafts WHERE id = ?", (cur.lastrowid,)).fetchone()
+
+            emit_sse("done", {"draft": serialize_draft_row(saved), "lint": lint_res})
+        except Exception as e:
+            traceback.print_exc()
+            emit_sse("error", {"error": str(e)})
+
+
+def run_server(host: str = "0.0.0.0", port: int = 18790) -> None:
+    seed_all_if_needed()
+    httpd = ThreadingHTTPServer((host, port), StudioRequestHandler)
+    print(f"\n🚀 Koubo Studio v2（双层 Skill 基因插拔融合写稿中心）已启动！")
+    print(f"   打开即用: http://127.0.0.1:{port}")
+    print(f"   公司共享: http://{host}:{port}")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n服务已关闭。")
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Koubo Studio v2 Server")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=18790)
+    args = parser.parse_args()
+    run_server(host=args.host, port=args.port)
