@@ -378,3 +378,106 @@ def ensure_workspace_starter_demo(workspace_id: str) -> None:
             )
 
     set_system_setting(marker_key, True)
+
+
+def ensure_workbench_starter_recording(workspace_id: str) -> None:
+    """
+    为全新工作区预置 1 条带「原文件名 -> AI自动重命名标题 + 客观唯一总结要点 + 不同语气Skill生成的2版逐字稿」的示范录音，
+    让同事一打开就能直观看到左侧日期归档栏与「同一段录音总结不变、选不同语气 Skill 生成不同稿子」的工作台机制。
+    """
+    ws = sanitize_workspace_id(workspace_id)
+    marker_key = f"seeded_wb_v3_{ws}"
+    if get_system_setting(marker_key):
+        return
+
+    with get_conn() as conn:
+        cnt = conn.execute("SELECT COUNT(*) AS c FROM recordings WHERE workspace_id = ?", (ws,)).fetchone()["c"]
+        if cnt > 0:
+            set_system_setting(marker_key, True)
+            return
+
+        date_str = "2026-12-18"
+        demo_tr = (
+            "[00:12] 今天把公司各组开的外部 AI 软件订阅账单全拉出来核对了一遍，以前谁说要用就单独批会员，一个月光订阅费花了九千二百多块。月底我进后台拉真实消耗记录一看，好几个号称天天离不开 AI 的岗位，实际额度只用了百分之九，剩下百分之九十一全白交了。后面一律摸清清单合并共用，自家工作台能解决的绝不重复采买。\n"
+            "[01:40] 另外短视频拍摄这块也彻底叫停以前大冷天五个人花五百块去外景折腾一天只拍两条的老套路。现在直接在工位固定机位，一次换五件衣服连着把口播录完，后台一次性囤够六十条长发遮衣领放大两倍零穿帮的实操录屏素材，单日成片效率直接翻五倍。"
+        )
+        summary = "核查公司每月 9200 多元外部 AI 订阅账单，发现后台真实利用率仅 9%（91% 额度闲置浪费），拍板合并共用并砍掉重复外采；同时叫停 5 人外景重工摆拍，切换为工位固定机位换 5 套衣服连录 + 囤 60 条后台实测录屏。"
+        keypoints = [
+            {
+                "id": "kp_1",
+                "title": "月花 9200 元开 AI 会员实际仅用 9%，合并账号止住 91% 闲置浪费",
+                "detail": "各组单独报销外部 AI 会员月耗九千二百多元，后台拉消耗记录实际只用了 9%，拍板合并共用、自家工作台能干的不再外采。",
+            },
+            {
+                "id": "kp_2",
+                "title": "叫停 5 人花 500 元外景摆拍，工位固定机位换 5 套衣服连录效率翻五倍",
+                "detail": "停掉大冷天 5 人外景折腾一天只拍两条的重工模式，固定机位一次换 5 件衣服连录口播 + 一次囤 60 条实操录屏。",
+            },
+            {
+                "id": "kp_3",
+                "title": "女装换装实测锁死长发遮衣领细节，放大两倍零穿帮",
+                "detail": "针对服装商家最怕的长发糊领口痛点，直接囤 60 条放大两倍看发丝与衣领分层的后台实测录屏。",
+            },
+        ]
+        cur_r = conn.execute(
+            """
+            INSERT INTO recordings(
+                workspace_id, date, title, orig_filename, source_type, duration_label,
+                raw_transcript, attributed_transcript, speakers_json, summary,
+                events_json, key_facts, char_count, asr_engine_used, created_at
+            ) VALUES(?, ?, ?, ?, 'workflow', '03:20', ?, '', '[]', ?, ?, '', ?, 'demo_starter', ?)
+            """,
+            (
+                ws,
+                date_str,
+                "AI订阅账单核查与工位轻量化拍摄复盘",
+                "新录音_08.m4a",
+                demo_tr,
+                summary,
+                json.dumps(keypoints, ensure_ascii=False),
+                len(demo_tr),
+                now_str(),
+            ),
+        )
+        rid = int(cur_r.lastrowid)
+
+        draft_a = (
+            "公司一个月花九千二百多块给团队开AI会员，月底进后台一查，只用了百分之九。\n\n"
+            "我跟你讲啊，今天拉完账单我真是气笑了。以前下面谁说要用AI，公司二话不说就批预算单开账号。结果真实消耗记录拉出来一看，百分之九十一的额度全扔水里了，好几个天天把AI挂嘴边的岗位，后台几乎没动过。\n\n"
+            "说白了，很多公司不是缺AI工具，是把买会员当成了干活。我当场拍板，所有外部账号摸清清单合并共用，自家工作台能干的活儿，一分冤枉钱都不准再往外花。\n\n"
+            "回去赶紧查查你们后台的真实消耗记录，别当那个月月交保护费的冤大头。"
+        )
+        draft_b = (
+            "凌晨拉出后台账单的那一刻，九千二百块订阅费后面，跟着一个刺眼的数字，百分之九。\n\n"
+            "办公室里几乎每个人桌上都开着最新的AI窗口，每个月报销单签得毫不犹豫。可真正翻开底层消耗记录，百分之九十一的算力安静地躺在那里，从来没有人碰过。\n\n"
+            "热闹是做给别人看的，账本不会撒谎。把冗余的账号全部砍掉合并，把大冷天五个人跑外景的虚荣停掉，退回工位固定机位连录五套衣服。当工具不再拿来装点门面，效率才真正开始翻倍。"
+        )
+        for ver, glabel, body in (
+            (1, "实战老板 · 真账本口吻", draft_a),
+            (2, "电影感 · 光影独白与三幕悬念", draft_b),
+        ):
+            conn.execute(
+                """
+                INSERT INTO drafts(
+                    workspace_id, recording_id, topic_id, date, duty, title, version,
+                    gene_label, gene_ids_json, alt_hooks_json, body_text,
+                    char_count, est_seconds, lint_hard_json, lint_warn_json,
+                    auto_refined, refine_log, broll_pack_md, user_note,
+                    revise_instruction, model_used, elapsed_ms, created_at
+                ) VALUES(?, ?, NULL, ?, '逐字稿', ?, ?, ?, '[]', '[]', ?, ?, ?, '[]', '[]', 0, '', '', '', '', 'demo', 0, ?)
+                """,
+                (
+                    ws,
+                    rid,
+                    date_str,
+                    "AI订阅账单核查与工位轻量化拍摄复盘",
+                    ver,
+                    glabel,
+                    body,
+                    len(body.replace("\n", "")),
+                    round(len(body.replace("\n", "")) / 4.2),
+                    now_str(),
+                ),
+            )
+
+    set_system_setting(marker_key, True)

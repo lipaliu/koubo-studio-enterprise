@@ -511,13 +511,17 @@ def summarize_and_extract_keypoints(
     workspace_id: str,
     raw_transcript: str,
     title: str = "",
+    orig_filename: str = "",
+    date_str: str = "",
+    recording_id: int | None = None,
+    keep_manual_title: bool = False,
     audio_rel_path: str = "",
     duration_label: str = "",
     asr_engine_used: str = "text_paste",
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
-    极简工作流第 3 框专用：对转写出的文字做「大白话总结 + 核心要点提炼」，快速返回并存入历史记录。
+    录音工作台核心步骤：对转写出的客观文字做「自动重命名标题 + 大白话总结 + 核心要点提炼」（与后续选谁的语气 Skill 解耦）。
     """
     from datetime import datetime
 
@@ -528,43 +532,46 @@ def summarize_and_extract_keypoints(
 
     cfg = cfg or get_model_settings()
     sampled = _slice_transcript(cleaned_raw, max_chars=22000)
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    clean_title = (title or f"{date_str} 录音素材").strip()
+    final_date = (date_str or datetime.now().strftime("%Y-%m-%d")).strip()
+    clean_orig = (orig_filename or title or "").strip()
 
-    system_prompt = """你是高效的录音内容总结与要点提炼助手。
-请阅读用户上传录音转化出的原始文字稿，用干净直白的大白话完成两件事，并严格输出单个 JSON 对象（不要输出任何额外说明）：
+    system_prompt = """你是录音工作台的【自动重命名标题 + 客观内容总结 + 要点提炼引擎】。
+请阅读录音转化出的原始文字稿，客观准确地完成以下三件事（注意：这一步只做客观事实归纳，不套用任何夸张口播人设），并严格输出单个 JSON 对象：
 
-1. `title`: 用 10–22 个字给这段录音起一个清晰标题（若原题已清晰可微调）。
-2. `summary`: 用 80–160 字大白话总结这段录音整体聊了什么、核心背景和最终结论是什么（保留关键数字，严禁公文套话）。
-3. `keypoints`: 提炼出 3–6 条最值得写成口播稿的核心要点（数组），每条包含：
-   - `title`: 一句话核心要点结论（14–32 字，一眼看懂核心观点或真事）
-   - `detail`: 该要点对应的录音具体事实、真实数字、案例或原话细节（35–100 字，后续写逐字稿时作为真实血肉）
+1. `title`（自动重命名标题，10–22 字）：
+   - 根据录音实际聊的核心事件、业务动作或关键结论，自动重命名为一个一眼能从左侧日期列表中认出来的具体标题（例如：“女装AI换装实测与订阅账单合并”、“春季新品定价与直播排期复盘”）；
+   - 严禁保留“新录音”“语音备忘录”“录音素材”“会议记录”等无意义原始文件名！
+2. `summary`（录音客观总结，80–160 字）：
+   - 用干净直白的大白话总结这段录音整体聊了什么、核心背景和拍板结论是什么（保留关键真数字，严禁公文套话）。
+3. `keypoints`（提炼核心要点，3–6 条数组）：
+   - 每条包含 `title`（一句话核心要点结论，14–32 字）和 `detail`（对应的录音具体事实、真实数字、案例或原话细节，35–100 字，供后续不同语气 Skill 写稿时共用）。
 
 严格按以下 JSON 结构返回：
 {
-  "title": "简明录音主题",
-  "summary": "大白话总结全文核心内容...",
+  "title": "自动重命名的具体事件标题",
+  "summary": "客观大白话总结...",
   "keypoints": [
     {
       "title": "要点1一句话结论",
-      "detail": "录音里的具体数字、真实经过或鲜活原话细节"
+      "detail": "录音里的具体数字、真实经过或原话细节"
     }
   ]
 }"""
 
-    user_prompt = f"""【原文件名/标题】{clean_title}
+    user_prompt = f"""【原始文件名】{clean_orig or '未命名录音'}
 
 【录音转写文字全文】
 {sampled}"""
 
     raw_resp, model_used, elapsed_ms = call_llm(
-        cfg, system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.35, timeout=150
+        cfg, system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.32, timeout=150
     )
     parsed = extract_json_block(raw_resp)
     if not isinstance(parsed, dict):
         raise RuntimeError("未能解析总结与要点结果，请重试")
 
-    final_title = (parsed.get("title") or clean_title).strip()[:80]
+    auto_title = (parsed.get("title") or title or clean_orig or f"{final_date} 录音").strip()[:80]
+    final_title = (title.strip()[:80] if (keep_manual_title and title.strip()) else auto_title)
     summary = (parsed.get("summary") or "").strip()
     raw_kps = parsed.get("keypoints") if isinstance(parsed.get("keypoints"), list) else []
     keypoints: list[dict[str, str]] = []
@@ -585,37 +592,82 @@ def summarize_and_extract_keypoints(
 
     char_count = len(re.sub(r"\s+", "", cleaned_raw))
     with get_conn() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO recordings(
-                workspace_id, date, title, source_type, audio_rel_path, duration_label,
-                speaker_hint, raw_transcript, attributed_transcript, speakers_json,
-                summary, events_json, key_facts, char_count, asr_engine_used, created_at
-            ) VALUES(?, ?, ?, 'workflow', ?, ?, '', ?, '', '[]', ?, ?, '', ?, ?, ?)
-            """,
-            (
-                ws,
-                date_str,
-                final_title,
-                audio_rel_path,
-                duration_label,
-                cleaned_raw,
-                summary,
-                json.dumps(keypoints, ensure_ascii=False),
-                char_count,
-                asr_engine_used,
-                now_str(),
-            ),
-        )
-        recording_id = int(cur.lastrowid)
+        if recording_id:
+            ex = conn.execute(
+                "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                (int(recording_id), ws),
+            ).fetchone()
+        else:
+            ex = None
+
+        if ex:
+            conn.execute(
+                """
+                UPDATE recordings
+                SET date = ?, title = ?, raw_transcript = ?, summary = ?,
+                    events_json = ?, char_count = ?
+                WHERE id = ? AND workspace_id = ?
+                """,
+                (
+                    final_date,
+                    final_title,
+                    cleaned_raw,
+                    summary,
+                    json.dumps(keypoints, ensure_ascii=False),
+                    char_count,
+                    int(recording_id),
+                    ws,
+                ),
+            )
+            rid = int(recording_id)
+            saved_orig = ex["orig_filename"] or clean_orig
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO recordings(
+                    workspace_id, date, title, orig_filename, source_type, audio_rel_path, duration_label,
+                    speaker_hint, raw_transcript, attributed_transcript, speakers_json,
+                    summary, events_json, key_facts, char_count, asr_engine_used, created_at
+                ) VALUES(?, ?, ?, ?, 'workflow', ?, ?, '', ?, '', '[]', ?, ?, '', ?, ?, ?)
+                """,
+                (
+                    ws,
+                    final_date,
+                    final_title,
+                    clean_orig,
+                    audio_rel_path,
+                    duration_label,
+                    cleaned_raw,
+                    summary,
+                    json.dumps(keypoints, ensure_ascii=False),
+                    char_count,
+                    asr_engine_used,
+                    now_str(),
+                ),
+            )
+            rid = int(cur.lastrowid)
+            saved_orig = clean_orig
 
     return {
-        "recordingId": recording_id,
-        "date": date_str,
+        "recordingId": rid,
+        "date": final_date,
         "title": final_title,
+        "origFilename": saved_orig,
         "summary": summary,
         "keypoints": keypoints,
         "charCount": char_count,
         "modelUsed": model_used,
         "elapsedMs": elapsed_ms,
     }
+
+
+def auto_rename_recording_title(raw_transcript: str, summary: str = "", cfg: dict[str, Any] | None = None) -> str:
+    """一键根据录音文字或总结重新生成 10–22 字清晰事件标题。"""
+    cfg = cfg or get_model_settings()
+    basis = (summary.strip() + "\n\n" + _slice_transcript(raw_transcript or "", max_chars=5000)).strip()
+    if len(basis) < 10:
+        raise ValueError("录音文字为空，无法自动命名")
+    sys_p = "你是录音归档命名助手。请根据用户提供的录音摘要与文字，起一个 10–20 字、具体清晰的事件标题（直指聊的核心事项与结论，不要引号、不要书名号、不要“会议记录/新录音”字样）。只输出标题本身。"
+    resp, _, _ = call_llm(cfg, system_prompt=sys_p, user_prompt=basis, temperature=0.35, timeout=45)
+    clean = re.sub(r"[\r\n\"'“”《》【】#]+", "", (resp or "").strip()).strip()
+    return clean[:60] or "未命名录音"

@@ -197,6 +197,16 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_drafts_ws ON drafts(workspace_id, id DESC);
             """
         )
+        # Backward-compatible column migrations for existing studio_v2.db
+        rec_cols = {r["name"] for r in conn.execute("PRAGMA table_info(recordings)").fetchall()}
+        if "orig_filename" not in rec_cols:
+            conn.execute("ALTER TABLE recordings ADD COLUMN orig_filename TEXT NOT NULL DEFAULT ''")
+
+        draft_cols = {r["name"] for r in conn.execute("PRAGMA table_info(drafts)").fetchall()}
+        if "recording_id" not in draft_cols:
+            conn.execute("ALTER TABLE drafts ADD COLUMN recording_id INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_rec ON drafts(workspace_id, recording_id, id DESC)")
+
     try:
         os.chmod(DB_PATH, 0o600)
     except Exception:

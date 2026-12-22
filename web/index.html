@@ -3,335 +3,433 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Koubo · AI 录音转逐字稿工作流</title>
+  <title>Koubo · 录音归档与多语气 Skill 写稿工作台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- 顶部极简导航 + 五框工作流节点地图 -->
-  <header class="topbar">
-    <div class="topbar-brand">
-      <span class="brand-dot">K</span>
-      <span class="brand-title">AI 写稿工作流</span>
-      <span id="engineBadge" class="engine-badge" title="点击右侧设置可配置模型">
-        <i class="dot"></i>
-        <span id="engineBadgeText">连接中</span>
-      </span>
-    </div>
+  <div class="app-shell">
 
-    <nav class="flow-map" aria-label="工作流节点进度">
-      <a href="#box1" class="map-node active" data-step="1"><span>01</span>上传录音</a>
-      <span class="map-arrow">→</span>
-      <a href="#box2" class="map-node" data-step="2"><span>02</span>转化为文字</a>
-      <span class="map-arrow">→</span>
-      <a href="#box3" class="map-node" data-step="3"><span>03</span>总结与要点</a>
-      <span class="map-arrow">→</span>
-      <a href="#box4" class="map-node" data-step="4"><span>04</span>内置 Skill</a>
-      <span class="map-arrow">→</span>
-      <a href="#box5" class="map-node" data-step="5"><span>05</span>生成逐字稿</a>
-    </nav>
-
-    <div class="topbar-actions">
-      <button type="button" id="btnOpenHistory" class="btn btn-ghost btn-sm">📂 历史记录</button>
-      <a href="/cover-kit/" class="btn btn-ghost btn-sm" style="text-decoration:none;">🎨 日报封面</a>
-      <button type="button" id="btnOpenSettings" class="btn btn-ghost btn-sm" title="模型与底座设置">⚙️</button>
-    </div>
-  </header>
-
-  <!-- 主画布：一框接一框的极简垂直工作流 -->
-  <main class="workflow-canvas">
-
-    <!-- ================= 框 01：上传录音 ================= -->
-    <section id="box1" class="wf-box" data-box="1">
-      <div class="wf-box-head">
-        <div class="wf-title-row">
-          <span class="wf-step-tag">框 01</span>
-          <h2>上传录音</h2>
-          <span id="statusBox1" class="wf-state">待上传</span>
-        </div>
-        <div class="wf-head-tools">
-          <button type="button" id="btnLoadSample" class="link-btn">填入测试录音文字体验</button>
-        </div>
-      </div>
-
-      <div class="wf-box-body">
-        <label for="audioFileInput" id="audioDropzone" class="big-upload-zone">
-          <input
-            id="audioFileInput"
-            type="file"
-            multiple
-            accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.flac,.srt,.txt,.md"
-            hidden
-          />
-          <div class="upload-icon-circle">🎙️</div>
-          <div class="upload-main-title">点击选择录音，或把录音文件直接拖进这个框</div>
-          <div class="upload-sub-hint">
-            支持 <code>.m4a</code> <code>.mp3</code> <code>.wav</code> <code>.mp4</code> <code>.srt</code> <code>.txt</code>（可一次拖入多段录音，自动合并转化为文字并提炼要点）
+    <!-- ================= 最左侧：按日期排列的录音归档侧边栏 ================= -->
+    <aside class="date-sidebar" aria-label="按日期排列的录音归档列表">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-id">
+            <span class="brand-logo">K</span>
+            <span class="brand-name">录音写稿工作台</span>
           </div>
-        </label>
-
-        <div id="uploadedFilesList" class="uploaded-files-list hidden"></div>
-      </div>
-      <span class="wf-port wf-port-bottom"></span>
-    </section>
-
-    <!-- 连接线 1 -> 2 -->
-    <div class="wf-connector">
-      <div class="wf-wire"></div>
-      <div id="conn1Label" class="wf-conn-pill">↓ 语音转化为文字</div>
-      <div class="wf-wire"></div>
-    </div>
-
-    <!-- ================= 框 02：转化为文字 ================= -->
-    <section id="box2" class="wf-box" data-box="2">
-      <span class="wf-port wf-port-top"></span>
-      <div class="wf-box-head">
-        <div class="wf-title-row">
-          <span class="wf-step-tag">框 02</span>
-          <h2>转化为文字</h2>
-          <span id="statusBox2" class="wf-state">等待输入</span>
+          <span id="engineDotBadge" class="engine-mini-pill" title="模型连接状态">
+            <i class="dot"></i>
+            <span id="engineDotText">连接中</span>
+          </span>
         </div>
-        <div class="wf-head-tools">
-          <span id="transcriptCharCount" class="meta-text">0 字</span>
-          <button type="button" id="btnCopyTranscript" class="btn btn-ghost btn-xs">复制文字</button>
-          <button type="button" id="btnClearAll" class="btn btn-ghost btn-xs">清空重来</button>
+
+        <button type="button" id="btnNewRecordingView" class="btn-new-rec">
+          🎙️ + 上传新录音 / 新建
+        </button>
+
+        <div class="search-box">
+          <input id="sidebarSearchInput" type="search" placeholder="搜索录音标题或总结…" />
         </div>
       </div>
 
-      <div class="wf-box-body">
-        <textarea
-          id="transcriptInput"
-          class="wf-textarea"
-          rows="6"
-          placeholder="上方上传录音后会自动在这里转成文字；你也可以直接把现有的录音文字稿、飞书妙记或随手记录粘贴到这里…"
-        ></textarea>
+      <!-- 按日期分组排列的录音列表 -->
+      <div id="dateGroupedList" class="sidebar-rec-list"></div>
 
-        <div class="wf-box-foot">
-          <span class="muted-hint">可直接在框内修正错别字，确认无误后流转至下一步提炼要点</span>
-          <button type="button" id="btnRunSummarize" class="btn btn-secondary">
-            总结并提炼要点 ↓
-          </button>
-        </div>
-      </div>
-      <span class="wf-port wf-port-bottom"></span>
-    </section>
-
-    <!-- 连接线 2 -> 3 -->
-    <div class="wf-connector">
-      <div class="wf-wire"></div>
-      <div id="conn2Label" class="wf-conn-pill">↓ 总结内容并提炼要点</div>
-      <div class="wf-wire"></div>
-    </div>
-
-    <!-- ================= 框 03：总结 & 提炼要点 ================= -->
-    <section id="box3" class="wf-box" data-box="3">
-      <span class="wf-port wf-port-top"></span>
-      <div class="wf-box-head">
-        <div class="wf-title-row">
-          <span class="wf-step-tag">框 03</span>
-          <h2>总结与提炼要点</h2>
-          <span id="statusBox3" class="wf-state">等待提炼</span>
-        </div>
-        <div class="wf-head-tools">
-          <button type="button" id="btnSelectAllPoints" class="link-btn hidden">全选要点</button>
-        </div>
-      </div>
-
-      <div class="wf-box-body">
-        <div class="sub-block">
-          <label for="summaryInput" class="sub-label">录音内容总结</label>
-          <textarea
-            id="summaryInput"
-            class="wf-textarea wf-textarea-sm"
-            rows="3"
-            placeholder="自动生成整段录音的大白话核心总结（也可手动编辑）…"
-          ></textarea>
-        </div>
-
-        <div class="sub-block">
-          <div class="sub-label-row">
-            <span class="sub-label">提炼出的要点（点击勾选本次要写进稿件的要点）</span>
-            <span id="selectedPointsCount" class="meta-text">已选 0 条</span>
+      <!-- 左下角：当前登录身份 & 我的默认语气 Skill -->
+      <div class="sidebar-profile" id="btnSwitchProfile" title="点击切换你的默认语气 Skill">
+        <div class="profile-avatar" id="profileAvatar">我</div>
+        <div class="profile-info">
+          <div class="profile-name-row">
+            <span id="profileNameLabel">我的工作身份</span>
+            <span class="profile-switch-link">切换 Skill</span>
           </div>
-
-          <div id="keypointsList" class="keypoints-list">
-            <div class="empty-placeholder">上传录音或点击「总结并提炼要点」后，提炼出的要点会列在这里</div>
-          </div>
-
-          <div class="add-point-row">
-            <input
-              id="customPointInput"
-              type="text"
-              class="wf-input"
-              placeholder="+ 也可以手动补充一条你想讲的要点，按回车添加…"
-            />
-            <button type="button" id="btnAddCustomPoint" class="btn btn-secondary btn-sm">添加要点</button>
-          </div>
+          <div id="profileSkillLabel" class="profile-skill-sub">默认语气：加载中…</div>
         </div>
       </div>
-      <span class="wf-port wf-port-bottom"></span>
-    </section>
-
-    <!-- 连接线 3 -> 4 -->
-    <div class="wf-connector">
-      <div class="wf-wire"></div>
-      <div class="wf-conn-pill">↓ 接入个人写稿 Skill</div>
-      <div class="wf-wire"></div>
-    </div>
-
-    <!-- ================= 框 04：内置自己的 Skill ================= -->
-    <section id="box4" class="wf-box" data-box="4">
-      <span class="wf-port wf-port-top"></span>
-      <div class="wf-box-head">
-        <div class="wf-title-row">
-          <span class="wf-step-tag">框 04</span>
-          <h2>内置自己的 Skill</h2>
-          <span id="activeSkillBadge" class="wf-state wf-state-ready">已就绪</span>
-        </div>
-        <div class="wf-head-tools">
-          <label for="directSkillFile" class="btn btn-secondary btn-xs" style="cursor:pointer;">
-            ⬆️ 上传 Skill 文件 (.md/.txt)
-            <input id="directSkillFile" type="file" multiple accept=".md,.txt,.json" hidden />
-          </label>
-          <button type="button" id="btnToggleSkillCreator" class="btn btn-primary btn-xs">+ 新建我的 Skill</button>
-        </div>
-      </div>
-
-      <div class="wf-box-body">
-        <p class="muted-hint" style="margin:0 0 10px;">
-          点选你的专属写稿 Skill（首次上传或保存后会自动记住，作为你每次打开的默认内置 Skill；底层已静默内置去 AI 味规范）：
-        </p>
-
-        <!-- 已内置/可选的 Skill 列表 -->
-        <div id="skillsGrid" class="skills-grid"></div>
-
-        <!-- 框内直开：新建 / 编辑我的内置 Skill（不跳复杂弹窗） -->
-        <div id="skillCreatorDrawer" class="skill-creator hidden">
-          <div class="skill-creator-head">
-            <strong id="skillCreatorTitle">新建 / 编辑我的内置 Skill</strong>
-            <button type="button" id="btnCloseSkillCreator" class="btn btn-ghost btn-xs">收起 ✕</button>
-          </div>
-          <input type="hidden" id="editSkillId" />
-          <div class="form-row-2">
-            <div>
-              <label class="field-label" for="skillNameInput">Skill 名称</label>
-              <input id="skillNameInput" type="text" class="wf-input" placeholder="例如：我的日常口播 Skill / 电影感独白" />
-            </div>
-            <div>
-              <label class="field-label" for="skillTaglineInput">一句话风格备注（可选）</label>
-              <input id="skillTaglineInput" type="text" class="wf-input" placeholder="例如：短句大白话、上来直接算真账、不喊口号" />
-            </div>
-          </div>
-          <div style="margin-top:10px;">
-            <label class="field-label" for="skillContentInput">写下你的写稿规则，或直接贴 1–2 篇你平时满意的稿件样本</label>
-            <textarea
-              id="skillContentInput"
-              class="wf-textarea wf-textarea-sm"
-              rows="5"
-              placeholder="方式一：直接写你的口吻习惯、开头方式、口头禅、禁用词等规则；&#10;方式二：直接把你最满意的 1-2 篇口播逐字稿贴进来，点击下方「从样稿自动提炼并保存」！"
-            ></textarea>
-          </div>
-          <div class="skill-creator-foot">
-            <label class="check-label">
-              <input type="checkbox" id="chkShareSkill" />
-              <span>共享给公司同事也能选（不勾则仅自己可见）</span>
-            </label>
-            <div class="btn-group">
-              <button type="button" id="btnDeleteSkill" class="btn btn-danger-ghost btn-sm hidden">删除此 Skill</button>
-              <button type="button" id="btnDistillSkillFromSample" class="btn btn-secondary btn-sm">✨ 从样稿自动提炼成 Skill</button>
-              <button type="button" id="btnSaveSkillDirect" class="btn btn-primary btn-sm">💾 保存为我的内置 Skill</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="note-row">
-          <input
-            id="extraNoteInput"
-            type="text"
-            class="wf-input"
-            placeholder="本次额外要求（可选）：例如控制在 260 字左右 / 第一句直接抛数字 / 语气更松弛一点…"
-          />
-        </div>
-      </div>
-      <span class="wf-port wf-port-bottom"></span>
-    </section>
-
-    <!-- 连接线 4 -> 5（主触发器） -->
-    <div class="wf-connector wf-connector-launch">
-      <div class="wf-wire"></div>
-      <button type="button" id="btnGenerateDraft" class="btn-launch-flow">
-        ✨ 按内置 Skill 生成逐字稿 ↓
-      </button>
-      <div class="wf-wire"></div>
-    </div>
-
-    <!-- ================= 框 05：生成逐字稿（成片稿件） ================= -->
-    <section id="box5" class="wf-box wf-box-output" data-box="5">
-      <span class="wf-port wf-port-top"></span>
-      <div class="wf-box-head">
-        <div class="wf-title-row">
-          <span class="wf-step-tag wf-step-tag-done">框 05</span>
-          <h2>成片逐字稿</h2>
-          <span id="statusBox5" class="wf-state">等待生成</span>
-        </div>
-        <div class="wf-head-tools">
-          <span id="draftStats" class="meta-text">0 字 · 约 0 秒</span>
-        </div>
-      </div>
-
-      <div class="wf-box-body">
-        <div id="versionPillsBar" class="version-pills hidden"></div>
-
-        <div id="generatingBar" class="generating-bar hidden" role="status" aria-live="polite">
-          <span class="pulse-dot"></span>
-          <span id="generatingBarText">正在按你的内置 Skill 生成逐字稿…</span>
-        </div>
-
-        <textarea
-          id="draftOutput"
-          class="wf-textarea wf-textarea-output"
-          rows="12"
-          placeholder="点击上方「✨ 按内置 Skill 生成逐字稿」，生成的成片逐字稿会直接输出在这里，可随时手动修改或一键复制开拍…"
-        ></textarea>
-
-        <div class="tweak-row">
-          <input
-            id="reviseInstructionInput"
-            type="text"
-            class="wf-input"
-            placeholder="想微调这版逐字稿？输入一句话（例如：再口语一点 / 缩短到 200 字 / 换个更抓人的第一句）…"
-          />
-          <button type="button" id="btnReviseDraft" class="btn btn-secondary">微调重写</button>
-        </div>
-
-        <div class="wf-output-foot">
-          <div class="btn-group">
-            <button type="button" id="btnCopyDraft" class="btn btn-primary">📋 一键复制逐字稿</button>
-            <button type="button" id="btnSaveDraftEdit" class="btn btn-secondary">💾 保存修改</button>
-            <button type="button" id="btnDownloadTxt" class="btn btn-secondary">⬇️ 下载文稿 (.txt)</button>
-          </div>
-          <button type="button" id="btnTeleprompter" class="btn btn-ghost">📺 全屏提词器</button>
-        </div>
-      </div>
-    </section>
-
-  </main>
-
-  <!-- 侧滑抽屉：历史录音与历史成稿 -->
-  <div id="historyDrawerBackdrop" class="drawer-backdrop hidden">
-    <aside class="drawer-panel" role="dialog" aria-label="历史记录">
-      <div class="drawer-head">
-        <h3>📂 我的历史录音与稿件</h3>
-        <button type="button" id="btnCloseHistory" class="btn btn-ghost btn-xs">✕</button>
-      </div>
-      <div class="drawer-tabs">
-        <button type="button" class="drawer-tab active" data-htab="recordings">历史录音要点</button>
-        <button type="button" class="drawer-tab" data-htab="drafts">历史逐字稿</button>
-      </div>
-      <div id="historyListContainer" class="drawer-body"></div>
     </aside>
+
+    <!-- ================= 右侧主工作台 ================= -->
+    <div class="workbench-main">
+
+      <!-- 顶部轻量工具栏 -->
+      <header class="wb-topbar">
+        <div class="wb-breadcrumb">
+          <span id="wbBreadcrumbText">录音转文字 · 总结提炼 · 多语气出稿</span>
+        </div>
+        <div class="wb-topbar-actions">
+          <button type="button" id="btnTopUploadQuick" class="btn btn-secondary btn-xs">🎙️ 上传录音</button>
+          <button type="button" id="btnViewBasePropagation" class="btn btn-ghost btn-xs">🏛️ 底层传播 Skill</button>
+          <a href="/cover-kit/" class="btn btn-ghost btn-xs" style="text-decoration:none;">🎨 AI日报封面</a>
+          <button type="button" id="btnOpenSettings" class="btn btn-ghost btn-xs" title="模型网关与语音设置">⚙️ 设置</button>
+        </div>
+      </header>
+
+      <!-- ======= 视图 A：上传新录音 / 新建语料面板 ======= -->
+      <section id="uploadView" class="wb-upload-view hidden">
+        <div class="upload-stage-card">
+          <div class="upload-stage-head">
+            <div>
+              <h2>上传新录音 · 自动转文字、总结与重命名归档</h2>
+              <p class="muted-sm">上传后自动转化为文字、客观总结并提炼要点，同时根据聊天内容<strong>自动重命名标题</strong>归入左侧对应日期栏。</p>
+            </div>
+            <div class="upload-date-field">
+              <label for="newRecDate">归属日期</label>
+              <input id="newRecDate" type="date" class="wf-input wf-input-sm" />
+            </div>
+          </div>
+
+          <label for="newAudioInput" id="newAudioDropzone" class="big-upload-zone">
+            <input
+              id="newAudioInput"
+              type="file"
+              multiple
+              accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.flac,.srt,.txt,.md"
+              hidden
+            />
+            <div class="upload-icon-circle">🎙️</div>
+            <div class="upload-main-title">点击选择录音，或把录音文件直接拖进这里</div>
+            <div class="upload-sub-hint">
+              支持 <code>.m4a</code> <code>.mp3</code> <code>.wav</code> <code>.mp4</code> <code>.srt</code> <code>.txt</code>（可一次拖入多条录音，逐条自动转文字 + 总结 + 自动重命名标题）
+            </div>
+          </label>
+
+          <div id="uploadProgressBar" class="generating-bar hidden" style="margin-top:14px;">
+            <span class="pulse-dot"></span>
+            <span id="uploadProgressText">正在将录音转化为文字…</span>
+          </div>
+
+          <div class="paste-divider"><span>或者直接粘贴文字新建归档</span></div>
+
+          <div class="paste-create-box">
+            <textarea
+              id="newPasteTextInput"
+              class="wf-textarea"
+              rows="4"
+              placeholder="直接贴入已有的录音文字稿、飞书妙记或会议随笔，系统同样会自动总结要点、自动重命名标题并归入左侧日期栏…"
+            ></textarea>
+            <div class="paste-create-foot">
+              <button type="button" id="btnCancelUploadView" class="btn btn-ghost btn-sm">返回当前录音</button>
+              <button type="button" id="btnCreateFromPaste" class="btn btn-primary">📝 总结并自动命名归档 →</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======= 视图 B：选中某条录音的工作台（客观总结唯一 + 下方多语气 Skill 出不同稿） ======= -->
+      <section id="recordingView" class="wb-recording-view">
+
+        <!-- 顶部：自动重命名后的大标题 & 录音元信息 & 原声播放器 -->
+        <div class="rec-hero-card">
+          <div class="rec-meta-bar">
+            <div class="rec-meta-left">
+              <input id="recDateInput" type="date" class="date-pill-input" title="修改归属日期后左侧列表自动重排" />
+              <span class="auto-title-badge">✨ AI 自动重命名</span>
+              <span id="recOrigFileBadge" class="meta-chip">原文件：-</span>
+              <span id="recStatsBadge" class="meta-chip">0 字</span>
+            </div>
+            <div class="rec-meta-right">
+              <button type="button" id="btnAiAutoRename" class="btn btn-secondary btn-xs" title="根据录音内容让 AI 重新拟定标题">
+                ✨ AI 重新命名
+              </button>
+              <button type="button" id="btnDeleteRecording" class="btn btn-danger-ghost btn-xs" title="删除这条录音及关联稿件">
+                🗑️ 删除
+              </button>
+            </div>
+          </div>
+
+          <div class="rec-title-edit-wrap">
+            <input
+              id="recTitleInput"
+              type="text"
+              class="rec-title-input"
+              placeholder="录音标题（点击可直接修改）…"
+              aria-label="录音标题"
+            />
+          </div>
+
+          <!-- 原声回放条（仅当存在上传音频文件时显示） -->
+          <div id="audioPlayerWrap" class="audio-player-wrap hidden">
+            <audio id="recAudioPlayer" controls preload="metadata"></audio>
+          </div>
+        </div>
+
+        <!-- 上半层（客观唯一层）：同一段录音的「转写文字」+「总结与提炼要点」 -->
+        <div class="objective-layer-label">
+          <span>客观事实层 · 同一段录音转写与总结固定一致（供下方任意个人语气 Skill 共用）</span>
+        </div>
+
+        <div class="objective-grid">
+          <!-- 框 01：录音转文字 -->
+          <div class="wf-box">
+            <div class="wf-box-head">
+              <div class="wf-title-row">
+                <span class="wf-step-tag">框 01</span>
+                <h3>录音转文字</h3>
+                <span id="trCharBadge" class="wf-state">0 字</span>
+              </div>
+              <div class="wf-head-tools">
+                <button type="button" id="btnCopyTranscript" class="btn btn-ghost btn-xs">复制原文</button>
+                <button type="button" id="btnSaveTranscript" class="btn btn-ghost btn-xs">保存修改</button>
+                <button type="button" id="btnResummarize" class="btn btn-secondary btn-xs">🔄 重新总结并命名</button>
+              </div>
+            </div>
+            <div class="wf-box-body">
+              <textarea
+                id="recTranscriptInput"
+                class="wf-textarea wf-textarea-tall"
+                rows="11"
+                placeholder="录音转化出的原始文字…"
+              ></textarea>
+            </div>
+          </div>
+
+          <!-- 框 02：总结与提炼要点 -->
+          <div class="wf-box">
+            <div class="wf-box-head">
+              <div class="wf-title-row">
+                <span class="wf-step-tag">框 02</span>
+                <h3>总结与提炼要点</h3>
+                <span id="kpCountBadge" class="wf-state wf-state-ready">0 条要点</span>
+              </div>
+              <div class="wf-head-tools">
+                <button type="button" id="btnToggleAllKps" class="link-btn">全选要点</button>
+              </div>
+            </div>
+            <div class="wf-box-body">
+              <div class="sub-block">
+                <label class="sub-label" for="recSummaryInput">录音客观总结</label>
+                <textarea
+                  id="recSummaryInput"
+                  class="wf-textarea wf-textarea-sm"
+                  rows="3"
+                  placeholder="自动提炼的客观大白话总结…"
+                ></textarea>
+              </div>
+
+              <div class="sub-block">
+                <div class="sub-label-row">
+                  <span class="sub-label">提炼出的核心要点（勾选本次生成要覆盖的要点）</span>
+                  <span id="kpSelectedLabel" class="meta-text">已选 0 条</span>
+                </div>
+                <div id="keypointsContainer" class="keypoints-list"></div>
+                <div class="add-point-row">
+                  <input id="addKpInput" type="text" class="wf-input wf-input-sm" placeholder="+ 补充一条要点，回车添加…" />
+                  <button type="button" id="btnAddKp" class="btn btn-secondary btn-xs">添加</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 框间连接导线：客观总结 -> 底层统一传播 Skill × 个人语气 Skill -> 成片逐字稿 -->
+        <div class="wf-connector">
+          <div class="wf-wire"></div>
+          <div class="wf-conn-pill">
+            ↓ 统一底层「自媒体传播与去 AI 味 Skill」 × 自由选择「个人语气 Skill」生成不同稿子 ↓
+          </div>
+          <div class="wf-wire"></div>
+        </div>
+
+        <!-- 框 03：选择本次生成使用的语气 Skill（默认选中登录时绑定的个人语气 Skill） -->
+        <div class="wf-box">
+          <div class="wf-box-head">
+            <div class="wf-title-row">
+              <span class="wf-step-tag">框 03</span>
+              <h3>选择本次生成的语气 Skill</h3>
+              <span id="currentGenSkillBadge" class="wf-state wf-state-ready">默认我的语气</span>
+            </div>
+            <div class="wf-head-tools">
+              <label for="uploadSkillFileInput" class="btn btn-secondary btn-xs" style="cursor:pointer;">
+                ⬆️ 上传本地 Skill (.md/.txt)
+                <input id="uploadSkillFileInput" type="file" multiple accept=".md,.txt,.json" hidden />
+              </label>
+              <button type="button" id="btnOpenNewSkillDrawer" class="btn btn-primary btn-xs">+ 新建我的语气 Skill</button>
+            </div>
+          </div>
+
+          <div class="wf-box-body">
+            <div id="toneSkillsBar" class="skills-grid"></div>
+
+            <!-- 框内直开：新建 / 编辑个人语气 Skill -->
+            <div id="skillEditorDrawer" class="skill-creator hidden">
+              <div class="skill-creator-head">
+                <strong id="skillEditorHeading">新建我的个人语气 Skill</strong>
+                <button type="button" id="btnCloseSkillDrawer" class="btn btn-ghost btn-xs">收起 ✕</button>
+              </div>
+              <input type="hidden" id="editSkillId" />
+              <div class="form-row-2">
+                <div>
+                  <label class="field-label" for="editSkillName">语气 Skill 名称</label>
+                  <input id="editSkillName" type="text" class="wf-input" placeholder="例如：我的实战口播语气 / 小王的种草语气" />
+                </div>
+                <div>
+                  <label class="field-label" for="editSkillTagline">一句话语气特点（可选）</label>
+                  <input id="editSkillTagline" type="text" class="wf-input" placeholder="例如：短句大白话、上来算真账、带点犀利吐槽" />
+                </div>
+              </div>
+              <div style="margin-top:10px;">
+                <label class="field-label" for="editSkillContent">写下你的语气规则，或直接贴 1–2 篇你自己的逐字稿样本</label>
+                <textarea
+                  id="editSkillContent"
+                  class="wf-textarea wf-textarea-sm"
+                  rows="5"
+                  placeholder="可直接写开口习惯、句长呼吸、口头禅与禁用词；也可直接贴入 1-2 篇代表你语气的样稿，点下方「从样稿自动提炼」！"
+                ></textarea>
+              </div>
+              <div class="skill-creator-foot">
+                <div class="btn-group">
+                  <label class="check-label">
+                    <input type="checkbox" id="chkSetAsMyDefault" checked />
+                    <span>同时设为我登录时的默认语气 Skill</span>
+                  </label>
+                  <label class="check-label">
+                    <input type="checkbox" id="chkShareSkillGlobal" checked />
+                    <span>允许团队其他同事选用</span>
+                  </label>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="btnDeleteSkill" class="btn btn-danger-ghost btn-sm hidden">删除</button>
+                  <button type="button" id="btnDistillSkill" class="btn btn-secondary btn-sm">✨ 从样稿自动提炼</button>
+                  <button type="button" id="btnSaveSkill" class="btn btn-primary btn-sm">💾 保存语气 Skill</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 发射栏：按选定语气 Skill 为当前录音生成新逐字稿 -->
+            <div class="generate-launch-bar">
+              <input
+                id="genExtraNoteInput"
+                type="text"
+                class="wf-input"
+                placeholder="补充叮嘱（可选，如：压在 240 字内 / 第一句直接甩数字）"
+              />
+              <button type="button" id="btnGenerateNewDraft" class="btn-launch-flow">
+                ✨ 按所选语气 Skill 生成逐字稿
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="wf-connector">
+          <div class="wf-wire"></div>
+        </div>
+
+        <!-- 框 04：成片逐字稿（同一段录音用不同语气 Skill 生成的多版稿件并排切换！） -->
+        <div id="draftSectionBox" class="wf-box wf-box-output">
+          <div class="wf-box-head">
+            <div class="wf-title-row">
+              <span class="wf-step-tag wf-step-tag-done">框 04</span>
+              <h3>成片逐字稿</h3>
+              <span id="activeDraftSkillPill" class="wf-state wf-state-ready">等待生成</span>
+            </div>
+            <div class="wf-head-tools">
+              <span id="draftWordStats" class="meta-text">0 字 · 约 0 秒</span>
+            </div>
+          </div>
+
+          <div class="wf-box-body">
+            <!-- 多语气版本标签栏 -->
+            <div id="draftTabsBar" class="draft-tabs-bar"></div>
+
+            <div id="draftStreamBar" class="generating-bar hidden" role="status" aria-live="polite">
+              <span class="pulse-dot"></span>
+              <span id="draftStreamText">正在按所选语气 Skill 流式生成逐字稿…</span>
+            </div>
+
+            <textarea
+              id="draftEditorBody"
+              class="wf-textarea wf-textarea-output"
+              rows="11"
+              placeholder="在上方框 03 点选你的语气 Skill（或任意其他语气 Skill），点击「✨ 按所选语气 Skill 生成逐字稿」。同一条录音可连续换不同语气生成多版稿子在此对比！"
+            ></textarea>
+
+            <div class="tweak-row">
+              <input
+                id="reviseDraftInput"
+                type="text"
+                class="wf-input"
+                placeholder="保持当前语气微调此稿（如：再口语一点 / 缩到 200 字 / 换第一句钩子）"
+              />
+              <button type="button" id="btnReviseCurrentDraft" class="btn btn-secondary">微调当前稿件</button>
+            </div>
+
+            <div class="wf-output-foot">
+              <div class="btn-group">
+                <button type="button" id="btnCopyDraft" class="btn btn-primary">📋 一键复制此篇逐字稿</button>
+                <button type="button" id="btnSaveDraftManual" class="btn btn-secondary">💾 保存手改</button>
+                <button type="button" id="btnDownloadDraftTxt" class="btn btn-secondary">⬇️ 下载 .txt</button>
+              </div>
+              <div class="btn-group">
+                <button type="button" id="btnOpenTeleprompter" class="btn btn-ghost">📺 全屏提词器</button>
+                <button type="button" id="btnDeleteCurrentDraft" class="btn btn-danger-ghost btn-sm hidden">删除此版</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </section>
+    </div>
   </div>
 
-  <!-- 极简模型设置弹窗（平时隐藏，不干扰写稿） -->
+  <!-- ================= 登录 / 选择我的默认语气 Skill 弹窗 ================= -->
+  <div id="loginSkillModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <div>
+          <h3>👋 选择你的工作身份与默认语气 Skill</h3>
+          <p class="muted-xs" style="margin:3px 0 0;">
+            系统已内置基础语气 Skill，你也可以上传或选择自己的专属语气；进入工作台后同一段录音总结一致，随时可换不同语气出稿。
+          </p>
+        </div>
+        <button type="button" id="btnCloseLoginModal" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="login-top-row">
+          <div style="flex:1;">
+            <label class="field-label" for="loginUserNameInput">你的称呼 / 名字</label>
+            <input id="loginUserNameInput" type="text" class="wf-input" placeholder="例如：畅总 / 编导小陈 / 运营阿杰" />
+          </div>
+          <div>
+            <label class="field-label">&nbsp;</label>
+            <label for="loginUploadSkillInput" class="btn btn-secondary" style="cursor:pointer;">
+              ⬆️ 上传我自己的语气 Skill (.md/.txt)
+              <input id="loginUploadSkillInput" type="file" multiple accept=".md,.txt,.json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <label class="field-label" style="margin-top:14px;">点选你登录默认使用的「个人语气 Skill」：</label>
+        <div id="loginSkillsPickerGrid" class="skills-grid login-skills-scroll"></div>
+
+        <div class="base-rule-banner">
+          <strong>🏛️ 统一底层自媒体传播 Skill（所有人共用一致）：</strong>
+          <span>黄金前 3 秒明牌短钩 + Humanizer 五层去 AI 味规范 + 短视频口播单点打透节奏，在每次生成时自动与你选的个人语气叠加生效。</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btnConfirmLoginSkill" class="btn btn-primary">确认并进入工作台 →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 查看统一底层「自媒体传播 Skill」弹窗 ================= -->
+  <div id="basePropagationModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <div>
+          <h3>🏛️ 统一底层：符合自媒体传播的基础写稿 Skill</h3>
+          <p class="muted-xs" style="margin:3px 0 0;">无论上面选谁的个人语气 Skill，底层都统一执行这套自媒体传播与去 AI 味底座</p>
+        </div>
+        <button type="button" id="btnCloseBaseModal" class="btn btn-ghost btn-xs">✕</button>
+      </div>
+      <div id="baseSkillsReadonlyList" class="modal-body base-skills-modal-body"></div>
+      <div class="modal-foot">
+        <button type="button" id="btnDoneBaseModal" class="btn btn-primary btn-sm">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 模型与语音网关设置弹窗 ================= -->
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">

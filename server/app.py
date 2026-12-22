@@ -28,6 +28,7 @@ if __package__ in (None, ""):
 
 from server.ai_linter import lint_script
 from server.asr_engine import (
+    auto_rename_recording_title,
     ingest_recording_pipeline,
     rebuild_daily_digest,
     summarize_and_extract_keypoints,
@@ -44,7 +45,11 @@ from server.db import (
     workspace_private_dir,
 )
 from server.llm_client import list_remote_models, normalize_base_url, stream_llm
-from server.seed_migration import ensure_workspace_starter_demo, seed_all_if_needed
+from server.seed_migration import (
+    ensure_workbench_starter_recording,
+    ensure_workspace_starter_demo,
+    seed_all_if_needed,
+)
 from server.skill_engine import (
     GENE_COLORS,
     build_fusion_writing_prompts,
@@ -113,6 +118,30 @@ def serialize_topic_row(row: Any) -> dict[str, Any]:
         d["quotes"] = json.loads(d.get("quotes_json") or "[]")
     except Exception:
         d["quotes"] = []
+    return d
+
+
+def serialize_workbench_recording(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        ev = json.loads(d.get("events_json") or "[]")
+    except Exception:
+        ev = []
+    keypoints: list[dict[str, str]] = []
+    for idx, item in enumerate(ev, start=1):
+        if isinstance(item, dict) and item.get("title"):
+            keypoints.append(
+                {
+                    "id": item.get("id") or f"kp_{idx}",
+                    "title": item["title"],
+                    "detail": item.get("detail") or "",
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            keypoints.append({"id": f"kp_{idx}", "title": item.strip(), "detail": ""})
+    d["keypoints"] = keypoints
+    rel = (d.get("audio_rel_path") or "").strip()
+    d["has_audio"] = bool(rel and (PROJECT_ROOT / rel).is_file())
     return d
 
 
@@ -193,6 +222,117 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         try:
             ws = self._ws_id(qs)
+
+            if path == "/api/workbench/init":
+                ensure_workbench_starter_recording(ws)
+                cfg = get_model_settings()
+                base_skills = get_all_base_skills()
+                genes = list_available_genes(ws)
+                with get_conn() as conn:
+                    rec_rows = conn.execute(
+                        """
+                        SELECT r.id, r.date, r.title, r.orig_filename, r.audio_rel_path,
+                               r.duration_label, r.summary, r.char_count, r.asr_engine_used, r.created_at,
+                               (SELECT COUNT(*) FROM drafts dr WHERE dr.workspace_id = r.workspace_id AND dr.recording_id = r.id) AS draft_count
+                        FROM recordings r
+                        WHERE r.workspace_id = ?
+                        ORDER BY r.date DESC, r.id DESC
+                        LIMIT 200
+                        """,
+                        (ws,),
+                    ).fetchall()
+                    recs = []
+                    for r in rec_rows:
+                        item = dict(r)
+                        rel = (item.get("audio_rel_path") or "").strip()
+                        item["has_audio"] = bool(rel and (PROJECT_ROOT / rel).is_file())
+                        recs.append(item)
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "workspaceId": ws,
+                        "engineStatus": {
+                            "hasApiKey": bool((cfg.get("apiKey") or "").strip()),
+                            "apiKeyMasked": mask_secret(cfg.get("apiKey", "")),
+                            "provider": cfg.get("provider", "openai_compat"),
+                            "baseUrl": cfg.get("baseUrl", ""),
+                            "model": cfg.get("model", ""),
+                            "asrMode": cfg.get("asrMode", "auto"),
+                            "asrBaseUrl": cfg.get("asrBaseUrl", ""),
+                            "asrModel": cfg.get("asrModel", "whisper-1"),
+                        },
+                        "propagationBaseSkills": base_skills,
+                        "toneSkills": genes,
+                        "recordings": recs,
+                    },
+                )
+                return
+
+            m_wb_rec = re.match(r"^/api/workbench/recordings/(\d+)$", path)
+            if m_wb_rec:
+                rid = int(m_wb_rec.group(1))
+                with get_conn() as conn:
+                    rrow = conn.execute(
+                        "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                    if not rrow:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条录音"})
+                        return
+                    rec_obj = serialize_workbench_recording(rrow)
+                    rec_obj["draft_count"] = 0
+                    drows = conn.execute(
+                        "SELECT * FROM drafts WHERE workspace_id = ? AND recording_id = ? ORDER BY id DESC",
+                        (ws, rid),
+                    ).fetchall()
+                    drafts_list = [serialize_draft_row(dr) for dr in drows]
+                    rec_obj["draft_count"] = len(drafts_list)
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_obj, "drafts": drafts_list})
+                return
+
+            m_wb_aud = re.match(r"^/api/workbench/recordings/(\d+)/audio$", path)
+            if m_wb_aud:
+                rid = int(m_wb_aud.group(1))
+                with get_conn() as conn:
+                    rrow = conn.execute(
+                        "SELECT audio_rel_path FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                if not rrow or not (rrow["audio_rel_path"] or "").strip():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "该记录无原始音频文件"})
+                    return
+                aud_path = (PROJECT_ROOT / rrow["audio_rel_path"]).resolve()
+                if not str(aud_path).startswith(str(PROJECT_ROOT.resolve())) or not aud_path.is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "音频文件不存在"})
+                    return
+                raw_aud = aud_path.read_bytes()
+                total = len(raw_aud)
+                ctype = mimetypes.guess_type(aud_path.name)[0] or "audio/mpeg"
+                range_hdr = self.headers.get("Range") or ""
+                m_rng = re.match(r"bytes=(\d*)-(\d*)", range_hdr)
+                if m_rng:
+                    start = int(m_rng.group(1)) if m_rng.group(1) else 0
+                    end = int(m_rng.group(2)) if m_rng.group(2) else total - 1
+                    end = min(end, total - 1)
+                    if start <= end < total:
+                        chunk = raw_aud[start : end + 1]
+                        self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.end_headers()
+                        self.wfile.write(chunk)
+                        return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(total))
+                self.end_headers()
+                self.wfile.write(raw_aud)
+                return
 
             if path == "/api/workflow/history":
                 with get_conn() as conn:
@@ -370,7 +510,198 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         ws = self._ws_id()
 
         try:
-            # 0. Clean Box-to-Box Workflow Endpoints
+            # 0A. Date-Sorted Recording Workbench Endpoints
+            if path == "/api/workbench/recordings/transcribe":
+                ctype = self.headers.get("Content-Type") or ""
+                raw_bytes = self._read_body_bytes(max_bytes=MAX_UPLOAD_BYTES)
+                fields, files = parse_multipart_multi(ctype, raw_bytes)
+                if not files:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请选择至少一个录音或文本文件"})
+                    return
+
+                date_str = (fields.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                audio_dir = workspace_private_dir(ws) / "audio"
+                created_recs: list[dict[str, Any]] = []
+
+                for idx, up in enumerate(files, start=1):
+                    orig_name = Path(up["filename"]).name
+                    safe_name = re.sub(r"[^\w.\-\u4e00-\u9fa5]+", "_", orig_name)
+                    saved_path = audio_dir / f"{date_str}_{int(datetime.now().timestamp())}_{idx}_{safe_name}"
+                    saved_path.write_bytes(up["bytes"])
+                    rel_path = str(saved_path.relative_to(PROJECT_ROOT))
+
+                    txt, dur_label, engine_used = transcribe_audio_smart(saved_path)
+                    char_cnt = len(re.sub(r"\s+", "", txt))
+                    temp_title = Path(orig_name).stem or f"{date_str} 录音"
+
+                    with get_conn() as conn:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO recordings(
+                                workspace_id, date, title, orig_filename, source_type,
+                                audio_rel_path, duration_label, speaker_hint, raw_transcript,
+                                attributed_transcript, speakers_json, summary, events_json,
+                                key_facts, char_count, asr_engine_used, created_at
+                            ) VALUES(?, ?, ?, ?, 'workflow', ?, ?, '', ?, '', '[]', '', '[]', '', ?, ?, ?)
+                            """,
+                            (
+                                ws,
+                                date_str,
+                                temp_title,
+                                orig_name,
+                                rel_path,
+                                dur_label,
+                                txt.strip(),
+                                char_cnt,
+                                engine_used,
+                                now_str(),
+                            ),
+                        )
+                        rrow = conn.execute("SELECT * FROM recordings WHERE id = ?", (cur.lastrowid,)).fetchone()
+                        rec_d = serialize_workbench_recording(rrow)
+                        rec_d["draft_count"] = 0
+                        created_recs.append(rec_d)
+
+                self._send_json(HTTPStatus.OK, {"ok": True, "created": created_recs})
+                return
+
+            if path == "/api/workbench/recordings/create-text":
+                body = self._read_json()
+                raw_txt = (body.get("transcript") or "").strip()
+                if len(re.sub(r"\s+", "", raw_txt)) < 15:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请输入至少 15 字的录音文字或记录"})
+                    return
+                date_str = (body.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                orig_name = (body.get("origFilename") or "文字录入").strip()
+                char_cnt = len(re.sub(r"\s+", "", raw_txt))
+                with get_conn() as conn:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO recordings(
+                            workspace_id, date, title, orig_filename, source_type,
+                            audio_rel_path, duration_label, speaker_hint, raw_transcript,
+                            attributed_transcript, speakers_json, summary, events_json,
+                            key_facts, char_count, asr_engine_used, created_at
+                        ) VALUES(?, ?, ?, ?, 'workflow', '', '', '', ?, '', '[]', '', '[]', '', ?, 'text_paste', ?)
+                        """,
+                        (ws, date_str, "正在自动命名…", orig_name, raw_txt, char_cnt, now_str()),
+                    )
+                    rrow = conn.execute("SELECT * FROM recordings WHERE id = ?", (cur.lastrowid,)).fetchone()
+                    rec_d = serialize_workbench_recording(rrow)
+                    rec_d["draft_count"] = 0
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_d})
+                return
+
+            m_rec_sum = re.match(r"^/api/workbench/recordings/(\d+)/summarize$", path)
+            if m_rec_sum:
+                rid = int(m_rec_sum.group(1))
+                body = self._read_json()
+                with get_conn() as conn:
+                    ex = conn.execute(
+                        "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                if not ex:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条录音"})
+                    return
+                raw_txt = (body.get("transcript") if "transcript" in body else ex["raw_transcript"]) or ""
+                date_str = (body.get("date") or ex["date"] or datetime.now().strftime("%Y-%m-%d")).strip()
+                keep_title = bool(body.get("keepManualTitle"))
+                summarize_and_extract_keypoints(
+                    workspace_id=ws,
+                    raw_transcript=raw_txt,
+                    title=ex["title"],
+                    orig_filename=ex["orig_filename"],
+                    date_str=date_str,
+                    recording_id=rid,
+                    keep_manual_title=keep_title,
+                    audio_rel_path=ex["audio_rel_path"],
+                    duration_label=ex["duration_label"],
+                    asr_engine_used=ex["asr_engine_used"] or "auto",
+                )
+                with get_conn() as conn:
+                    upd = conn.execute("SELECT * FROM recordings WHERE id = ?", (rid,)).fetchone()
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) AS c FROM drafts WHERE workspace_id = ? AND recording_id = ?",
+                        (ws, rid),
+                    ).fetchone()["c"]
+                rec_d = serialize_workbench_recording(upd)
+                rec_d["draft_count"] = cnt
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_d})
+                return
+
+            m_rec_ren = re.match(r"^/api/workbench/recordings/(\d+)/auto-rename$", path)
+            if m_rec_ren:
+                rid = int(m_rec_ren.group(1))
+                with get_conn() as conn:
+                    ex = conn.execute(
+                        "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                if not ex:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条录音"})
+                    return
+                new_title = auto_rename_recording_title(ex["raw_transcript"], ex["summary"])
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE recordings SET title = ? WHERE id = ? AND workspace_id = ?",
+                        (new_title, rid, ws),
+                    )
+                    upd = conn.execute("SELECT * FROM recordings WHERE id = ?", (rid,)).fetchone()
+                self._send_json(HTTPStatus.OK, {"ok": True, "title": new_title, "recording": serialize_workbench_recording(upd)})
+                return
+
+            m_rec_upd = re.match(r"^/api/workbench/recordings/(\d+)/update$", path)
+            if m_rec_upd:
+                rid = int(m_rec_upd.group(1))
+                body = self._read_json()
+                with get_conn() as conn:
+                    ex = conn.execute(
+                        "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                    if not ex:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条录音"})
+                        return
+                    new_title = (body.get("title") if "title" in body else ex["title"]).strip() or ex["title"]
+                    new_date = (body.get("date") if "date" in body else ex["date"]).strip() or ex["date"]
+                    new_tr = (body.get("raw_transcript") if "raw_transcript" in body else ex["raw_transcript"]).strip()
+                    new_sum = (body.get("summary") if "summary" in body else ex["summary"]).strip()
+                    if "keypoints" in body and isinstance(body["keypoints"], list):
+                        new_ev = json.dumps(body["keypoints"], ensure_ascii=False)
+                    else:
+                        new_ev = ex["events_json"]
+                    char_cnt = len(re.sub(r"\s+", "", new_tr))
+                    conn.execute(
+                        """
+                        UPDATE recordings
+                        SET title = ?, date = ?, raw_transcript = ?, summary = ?, events_json = ?, char_count = ?
+                        WHERE id = ? AND workspace_id = ?
+                        """,
+                        (new_title[:80], new_date, new_tr, new_sum, new_ev, char_cnt, rid, ws),
+                    )
+                    upd = conn.execute("SELECT * FROM recordings WHERE id = ?", (rid,)).fetchone()
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": serialize_workbench_recording(upd)})
+                return
+
+            m_rec_del = re.match(r"^/api/workbench/recordings/(\d+)/delete$", path)
+            if m_rec_del:
+                rid = int(m_rec_del.group(1))
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM drafts WHERE recording_id = ? AND workspace_id = ?", (rid, ws))
+                    conn.execute("DELETE FROM recordings WHERE id = ? AND workspace_id = ?", (rid, ws))
+                self._send_json(HTTPStatus.OK, {"ok": True, "deletedId": rid})
+                return
+
+            m_dr_del = re.match(r"^/api/drafts/(\d+)/delete$", path)
+            if m_dr_del:
+                did = int(m_dr_del.group(1))
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM drafts WHERE id = ? AND workspace_id = ?", (did, ws))
+                self._send_json(HTTPStatus.OK, {"ok": True, "deletedId": did})
+                return
+
+            # 0B. Clean Box-to-Box Workflow Endpoints
             if path == "/api/workflow/transcribe":
                 ctype = self.headers.get("Content-Type") or ""
                 raw_bytes = self._read_body_bytes(max_bytes=MAX_UPLOAD_BYTES)
@@ -1115,6 +1446,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             emit_sse("error", {"error": str(e)})
 
     def _handle_stream_workflow_draft(self, ws: str, body: dict[str, Any]) -> None:
+        recording_id_raw = body.get("recordingId")
+        recording_id = int(recording_id_raw) if str(recording_id_raw or "").isdigit() else None
+        target_draft_id_raw = body.get("targetDraftId")
+        target_draft_id = int(target_draft_id_raw) if str(target_draft_id_raw or "").isdigit() else None
+
         gene_ids = body.get("geneIds") or []
         inline_skill_text = (body.get("inlineSkillText") or "").strip()
         title = (body.get("title") or "口播逐字稿").strip()
@@ -1192,23 +1528,63 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
             date_str = datetime.now().strftime("%Y-%m-%d")
             with get_conn() as conn:
-                vrow = conn.execute(
-                    "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND title = ?",
-                    (ws, title),
-                ).fetchone()
+                if target_draft_id and revise_inst:
+                    ex_dr = conn.execute(
+                        "SELECT * FROM drafts WHERE id = ? AND workspace_id = ?",
+                        (target_draft_id, ws),
+                    ).fetchone()
+                    if ex_dr:
+                        conn.execute(
+                            """
+                            UPDATE drafts
+                            SET body_text = ?, char_count = ?, est_seconds = ?,
+                                lint_hard_json = ?, lint_warn_json = ?, auto_refined = ?,
+                                refine_log = ?, revise_instruction = ?, model_used = ?, elapsed_ms = ?
+                            WHERE id = ? AND workspace_id = ?
+                            """,
+                            (
+                                body_clean,
+                                lint_res["charCount"],
+                                lint_res["estSeconds"],
+                                json.dumps(lint_res["hard"], ensure_ascii=False),
+                                json.dumps(lint_res["warn"], ensure_ascii=False),
+                                auto_refined,
+                                refine_log,
+                                revise_inst,
+                                model_used,
+                                elapsed_ms,
+                                target_draft_id,
+                                ws,
+                            ),
+                        )
+                        saved = conn.execute("SELECT * FROM drafts WHERE id = ?", (target_draft_id,)).fetchone()
+                        emit_sse("done", {"draft": serialize_draft_row(saved)})
+                        return
+
+                if recording_id:
+                    vrow = conn.execute(
+                        "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND recording_id = ?",
+                        (ws, recording_id),
+                    ).fetchone()
+                else:
+                    vrow = conn.execute(
+                        "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND title = ?",
+                        (ws, title),
+                    ).fetchone()
                 version = int(vrow["mv"] or 0) + 1
                 cur = conn.execute(
                     """
                     INSERT INTO drafts(
-                        workspace_id, topic_id, date, duty, title, version,
+                        workspace_id, recording_id, topic_id, date, duty, title, version,
                         gene_label, gene_ids_json, alt_hooks_json, body_text,
                         char_count, est_seconds, lint_hard_json, lint_warn_json,
                         auto_refined, refine_log, broll_pack_md, user_note,
                         revise_instruction, model_used, elapsed_ms, created_at
-                    ) VALUES(?, NULL, ?, '逐字稿', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+                    ) VALUES(?, ?, NULL, ?, '逐字稿', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
                     """,
                     (
                         ws,
+                        recording_id,
                         date_str,
                         title,
                         version,
