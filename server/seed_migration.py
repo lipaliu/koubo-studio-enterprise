@@ -196,7 +196,7 @@ def ensure_user_account_initialized(workspace_id: str, user_name: str) -> None:
 
     with get_conn() as conn:
         ex = conn.execute(
-            "SELECT id FROM skill_genes WHERE workspace_id = ? AND is_preset = 1 LIMIT 1",
+            "SELECT id FROM skill_genes WHERE workspace_id = ? LIMIT 1",
             (ws,),
         ).fetchone()
         if not ex:

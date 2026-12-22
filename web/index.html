@@ -98,8 +98,17 @@
   <!-- ================= 登录后主工作台 ================= -->
   <div id="appShell" class="app-shell hidden">
 
-    <!-- 左侧固定导航轨：日期归档栏 -->
-    <aside class="date-sidebar" aria-label="按日期排列的录音归档">
+    <!-- 侧栏收起后的浮动展开胶囊 -->
+    <button type="button" id="btnExpandSidebar" class="sidebar-expand-fab hidden" title="展开左侧录音目录">
+      <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="3" width="13" height="12" rx="2.5" />
+        <path d="M7 3v12M10 7.2L12.2 9 10 10.8" />
+      </svg>
+      <span id="expandFabCount">目录</span>
+    </button>
+
+    <!-- 左侧可调宽、可收起、两级折叠日期归档轨 -->
+    <aside id="dateSidebar" class="date-sidebar" aria-label="按月份与日期折叠的录音目录">
       <div class="sidebar-top">
         <div class="brand-row">
           <div class="brand-id">
@@ -110,32 +119,80 @@
             </span>
             <span class="brand-name">录音写稿工作台</span>
           </div>
-          <button type="button" id="btnOpenSettings" class="icon-circle-btn" aria-label="模型与语音设置" title="设置">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="10" cy="10" r="2.6" />
-              <path d="M10 2.8v1.7M10 15.5v1.7M3.9 5.5l1.3 1M14.8 13.5l1.3 1M2.8 10h1.7M15.5 10h1.7M3.9 14.5l1.3-1M14.8 6.5l1.3-1" />
-            </svg>
-          </button>
+          <div class="sidebar-head-icons">
+            <button type="button" id="btnOpenSettings" class="icon-circle-btn icon-circle-sm" aria-label="模型与语音设置" title="模型与多引擎设置">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="10" cy="10" r="2.6" />
+                <path d="M10 2.8v1.7M10 15.5v1.7M3.9 5.5l1.3 1M14.8 13.5l1.3 1M2.8 10h1.7M15.5 10h1.7M3.9 14.5l1.3-1M14.8 6.5l1.3-1" />
+              </svg>
+            </button>
+            <button type="button" id="btnCollapseSidebar" class="icon-circle-btn icon-circle-sm" aria-label="收起左侧栏" title="收起左侧栏">
+              <svg viewBox="0 0 18 18" class="ico-14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.5" y="3" width="13" height="12" rx="2.5" />
+                <path d="M7 3v12M11.8 7.2L9.6 9l2.2 1.8" />
+              </svg>
+            </button>
+          </div>
         </div>
 
-        <button type="button" id="btnNewRecordingView" class="btn-primary-solid btn-new-rec">
-          <svg viewBox="0 0 18 18" class="ico-16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M9 3.5v11M3.5 9h11" />
-          </svg>
-          <span>新建录音</span>
-        </button>
+        <div class="sidebar-primary-actions">
+          <button type="button" id="btnNewRecordingView" class="btn-primary-solid btn-new-rec">
+            <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M9 3.5v11M3.5 9h11" />
+            </svg>
+            <span>新建录音</span>
+          </button>
+          <button type="button" id="btnOpenLibraryView" class="capsule-solo-btn btn-lib-index" title="打开全宽总库索引与批量管理表">
+            <svg viewBox="0 0 18 18" class="ico-14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+              <path d="M3 5h12M3 9h12M3 13h8" />
+            </svg>
+            <span>总库索引</span>
+          </button>
+        </div>
 
         <div class="search-pill">
           <svg viewBox="0 0 18 18" class="search-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
             <circle cx="8" cy="8" r="4.8" />
             <path d="M11.6 11.6L15 15" />
           </svg>
-          <input id="sidebarSearchInput" type="search" placeholder="搜索录音" aria-label="搜索录音" />
+          <input id="sidebarSearchInput" type="search" placeholder="搜标题 / 选题 / 录音全文…" aria-label="搜索录音全文与选题" />
+        </div>
+
+        <!-- 月份快速跳转索引胶囊 -->
+        <div id="sidebarMonthBar" class="sidebar-month-bar" role="tablist" aria-label="按月份索引"></div>
+
+        <!-- 状态快筛 + 全部折叠/展开 + 批量增减开关 -->
+        <div class="sidebar-tree-toolbar">
+          <div id="sidebarFilterBar" class="sidebar-filter-chips">
+            <button type="button" class="mini-filter-chip active" data-sfilter="all">全部</button>
+            <button type="button" class="mini-filter-chip" data-sfilter="drafted">已出稿</button>
+            <button type="button" class="mini-filter-chip" data-sfilter="audio">有音频</button>
+          </div>
+          <div class="sidebar-tree-ops">
+            <button type="button" id="btnToggleFoldAll" class="tree-op-btn" title="一键折叠或展开全部日期">全收</button>
+            <button type="button" id="btnToggleBatchMode" class="tree-op-btn" title="开启批量勾选删除或改日期">管理</button>
+          </div>
         </div>
       </div>
 
-      <!-- 按日期分组排列的录音列表 -->
+      <!-- 按「月份 → 日期」两级可折叠排列的录音目录树 -->
       <div id="dateGroupedList" class="sidebar-rec-list"></div>
+
+      <!-- 批量增减/改日期操作栏（开启「管理」模式后浮现） -->
+      <div id="sidebarBatchBar" class="sidebar-batch-bar hidden">
+        <div class="batch-bar-top">
+          <label class="check-label" style="font-size:12px;">
+            <input type="checkbox" id="chkSidebarSelectAll" />
+            <span id="sidebarBatchCount">已选 0 条</span>
+          </label>
+          <button type="button" id="btnExitBatchMode" class="tree-op-btn">完成</button>
+        </div>
+        <div class="batch-bar-actions">
+          <input type="date" id="batchMoveDateInput" class="batch-date-inp" aria-label="批量目标日期" />
+          <button type="button" id="btnBatchMoveDate" class="capsule-solo-btn btn-xs-pad">改日期</button>
+          <button type="button" id="btnBatchDeleteRecs" class="batch-del-btn">删除</button>
+        </div>
+      </div>
 
       <!-- 左下角：当前账号与退出胶囊 -->
       <div class="sidebar-profile">
@@ -148,10 +205,65 @@
           <div id="profileSkillLabel" class="profile-skill-sub"></div>
         </div>
       </div>
+
+      <!-- 右侧边缘拖拽调宽手柄 -->
+      <div id="sidebarResizer" class="sidebar-resizer" title="左右拖动调整目录宽度"></div>
     </aside>
 
     <!-- 右侧主工作面 -->
     <main class="workbench-main">
+
+      <!-- ======= 视图 0：全宽录音与选题总库索引管理台（解决 200+ 录音全局检索、排序、批量增减改期） ======= -->
+      <section id="libraryView" class="wb-library-view hidden" aria-label="录音总库索引与批量管理">
+        <div class="library-sheet">
+          <div class="library-head">
+            <div>
+              <h2>录音总库索引与批量管理</h2>
+              <p id="librarySummaryMeta" class="quiet-meta">按月份与日期检索全文、选题与成稿，支持批量迁移归属日期或清理条目</p>
+            </div>
+            <div class="btn-group">
+              <button type="button" id="btnLibNewRec" class="btn-primary-solid btn-sm-pad">+ 新增录音</button>
+              <button type="button" id="btnCloseLibraryView" class="capsule-solo-btn">返回写稿面</button>
+            </div>
+          </div>
+
+          <div class="library-controls-bar">
+            <div class="search-pill lib-search-pill">
+              <svg viewBox="0 0 18 18" class="search-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <circle cx="8" cy="8" r="4.8" />
+                <path d="M11.6 11.6L15 15" />
+              </svg>
+              <input id="libSearchInput" type="search" placeholder="输入任意词秒搜 200+ 录音标题、纪要、完整原文与口播选题…" />
+            </div>
+            <div id="libMonthPills" class="sidebar-month-bar"></div>
+          </div>
+
+          <div id="libBatchToolbar" class="lib-batch-toolbar hidden">
+            <span id="libSelectedCountLabel" class="lib-sel-count">已勾选 0 条录音</span>
+            <div class="btn-group">
+              <input type="date" id="libTargetDateInput" class="capsule-date-input" />
+              <button type="button" id="btnLibBatchMoveDate" class="capsule-solo-btn btn-xs-pad">批量改归属日期</button>
+              <button type="button" id="btnLibBatchDelete" class="text-danger-btn">批量删除所选</button>
+            </div>
+          </div>
+
+          <div class="lib-table-wrap">
+            <table class="lib-index-table">
+              <thead>
+                <tr>
+                  <th style="width:36px;"><input type="checkbox" id="chkLibAll" aria-label="全选当前列表" /></th>
+                  <th style="width:112px;">日期</th>
+                  <th>录音标题与摘要索引</th>
+                  <th style="width:115px;">时长 · 字数</th>
+                  <th style="width:130px;">口播选题 / 成稿</th>
+                  <th style="width:140px;text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="libTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
       <!-- ======= 视图 A：新建 / 上传录音（默认纯录音直传，选完即自动转写总结，零多余表单干扰） ======= -->
       <section id="uploadView" class="wb-upload-view hidden">
@@ -325,22 +437,27 @@
           </div>
         </section>
 
-        <!-- 3. 自媒体口播选题面（金句 · 标题 · 3秒钩子 —— 点选其一送入下方语气 Skill 出稿） -->
+        <!-- 3. 自媒体口播选题面（流量蓝框 · 人设紫框 · 变现琥珀金框 —— 支持多选批量或合并出稿） -->
         <section id="topicsSectionBox" class="topics-stage-sheet" aria-label="自媒体口播选题池">
           <div class="script-sheet-head">
             <div class="pane-title-group">
               <span class="tone-dot-amber" aria-hidden="true"></span>
               <h3>自媒体口播选题</h3>
-              <span class="quiet-meta">标题 · 3 秒钩子 · 金句（点选一个选题结合下方 Skill 出稿）</span>
+              <span class="quiet-meta">可多选选题 · 三色区分定位</span>
               <span id="topicsCountPill" class="count-pill count-pill-amber">0 个选题</span>
             </div>
 
             <div class="capsule-toolbar capsule-toolbar-sm" role="group" aria-label="选题操作">
+              <button type="button" id="btnToggleSelectAllTopics" class="cap-btn">全选本组</button>
+              <span class="cap-sep"></span>
               <button type="button" id="btnRemineAllTopics" class="cap-btn">重新提炼选题</button>
               <span class="cap-sep"></span>
               <button type="button" id="btnToggleCustomTopic" class="cap-btn">+ 手动加选题</button>
             </div>
           </div>
+
+          <!-- 三色定位过滤与统计胶囊栏（流量=冰川蓝 / 人设=梅子紫 / 变现=琥珀金） -->
+          <div id="topicsDutyFilterBar" class="topics-duty-filter-bar" role="tablist" aria-label="按流量、人设、变现筛选选题"></div>
 
           <div id="topicsMiningBar" class="status-ribbon hidden" role="status" aria-live="polite" style="margin:0 0 14px;">
             <span class="amber-pulse"></span>
@@ -359,19 +476,27 @@
                 <input id="customTopicTitle" type="text" class="studio-input" placeholder="例如：交了十五万定金的项目，不听操盘手直接退钱" />
               </div>
               <div>
-                <label class="field-label" for="customTopicHook">3 秒开头钩子</label>
-                <input id="customTopicHook" type="text" class="studio-input" placeholder="12-25 字开口第一句话" />
+                <label class="field-label" for="customTopicDuty">三色定位分类</label>
+                <select id="customTopicDuty" class="studio-input">
+                  <option value="流量">流量（冰川蓝框 · 破圈认知/行业内幕）</option>
+                  <option value="人设">人设（梅子紫框 · 一线真事/拍板现场）</option>
+                  <option value="变现">变现（琥珀金框 · 成本算账/专业壁垒）</option>
+                </select>
               </div>
             </div>
             <div class="form-row-2" style="margin-top:10px;">
               <div>
+                <label class="field-label" for="customTopicHook">3 秒开头钩子</label>
+                <input id="customTopicHook" type="text" class="studio-input" placeholder="12-25 字开口第一句话" />
+              </div>
+              <div>
                 <label class="field-label" for="customTopicQuote">核心金句（可选）</label>
                 <input id="customTopicQuote" type="text" class="studio-input" placeholder="最扎心的一句商业真话" />
               </div>
-              <div>
-                <label class="field-label" for="customTopicAngle">展开切口（可选）</label>
-                <input id="customTopicAngle" type="text" class="studio-input" placeholder="拿哪件真事或数字展开" />
-              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <label class="field-label" for="customTopicAngle">展开切口（可选）</label>
+              <input id="customTopicAngle" type="text" class="studio-input" placeholder="拿哪件真事或数字展开" />
             </div>
             <div class="skill-drawer-foot">
               <span></span>

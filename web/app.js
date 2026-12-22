@@ -27,12 +27,30 @@
 
     recordings: [],
     searchQuery: "",
+    serverSearchMatchedIds: null,
+    serverSearchReasons: {},
+    searchTimer: null,
+    sidebarMonthFilter: "all",
+    sidebarStatusFilter: "all",
+    expandedMonths: new Set(),
+    expandedDates: new Set(),
+    batchMode: false,
+    batchSelectedIds: new Set(),
+    libSelectedIds: new Set(),
+    libMonthFilter: "all",
+    libSearchQuery: "",
+    libSearchMatchedIds: null,
+    libSearchReasons: {},
+    libSearchTimer: null,
+    sidebarCollapsed: false,
     viewMode: "upload",
 
     currentRec: null,
     keypoints: [],
     smTopics: [],
-    selectedTopicId: null,
+    selectedTopicIds: [],
+    multiTopicMode: "separate", // "separate" (逐题分别出稿) | "merge" (多题合写一篇)
+    topicDutyFilter: "all",
     recDrafts: [],
     activeDraftId: null,
     isStreaming: false,
@@ -172,10 +190,20 @@
     state.currentRec = null;
     state.recDrafts = [];
     state.keypoints = [];
+    state.expandedMonths = new Set();
+    state.expandedDates = new Set();
+    if (state.recordings.length) {
+      const latestDate = state.recordings[0].date || "";
+      if (latestDate) {
+        state.expandedDates.add(latestDate);
+        state.expandedMonths.add(latestDate.slice(0, 7));
+      }
+    }
 
     restoreGenPreferences();
     syncDefaultSkillSelection();
     renderProfileFooter();
+    renderSidebarMonthBar();
     renderSidebarDateList();
     renderToneSkillsBar();
     renderLengthAndEngineSelectors();
@@ -221,9 +249,23 @@
   function updateGenerateButtonLabel() {
     const btnSpan = $("#btnGenerateNewDraft span");
     if (!btnSpan) return;
-    const cnt = state.selectedEngineIds.length;
-    btnSpan.textContent =
-      cnt > 1 ? `结合选题与 Skill 并行生成（${cnt} 引擎对比）` : "结合选题与 Skill 生成逐字稿";
+    const engCnt = state.selectedEngineIds.length || 1;
+    const tpCnt = state.selectedTopicIds.length;
+    if (tpCnt > 1 && state.multiTopicMode === "separate") {
+      const total = tpCnt * engCnt;
+      btnSpan.textContent =
+        engCnt > 1
+          ? `批量生成 ${tpCnt} 题 × ${engCnt} 引擎（共 ${total} 篇）`
+          : `按所选 ${tpCnt} 个选题逐篇生成逐字稿`;
+    } else if (tpCnt > 1 && state.multiTopicMode === "merge") {
+      btnSpan.textContent =
+        engCnt > 1
+          ? `合并 ${tpCnt} 题并行生成（${engCnt} 引擎对比）`
+          : `合并所选 ${tpCnt} 个选题生成逐字稿`;
+    } else {
+      btnSpan.textContent =
+        engCnt > 1 ? `结合选题与 Skill 并行生成（${engCnt} 引擎对比）` : "结合选题与 Skill 生成逐字稿";
+    }
   }
 
   function renderLengthAndEngineSelectors() {
@@ -359,13 +401,95 @@
     $("#profileSkillLabel").textContent = defSk ? defSk.name : "未添加个人语气";
   }
 
-  // ================= 2. 左侧按日期分组排列录音列表 =================
+  // ================= 2. 左侧两级可折叠目录树（月份 -> 日期 -> 条目）+ 快筛与就地增减 =================
 
-  function renderSidebarDateList() {
-    const container = $("#dateGroupedList");
+  const CHEVRON_SVG = `<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 2.5L7.8 6l-3.6 3.5"/></svg>`;
+
+  function getWeekdayShort(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || "");
+    if (!m) return "";
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][dt.getDay()] || "";
+  }
+
+  function formatCompactDateFolderLabel(dateStr) {
+    if (!dateStr || dateStr === "未标日期") return "未标日期";
+    const t = todayStr();
+    const yd = new Date();
+    yd.setDate(yd.getDate() - 1);
+    const yStr = `${yd.getFullYear()}-${String(yd.getMonth() + 1).padStart(2, "0")}-${String(yd.getDate()).padStart(2, "0")}`;
+    const parts = dateStr.split("-");
+    const md = parts.length === 3 ? `${Number(parts[1])}月${Number(parts[2])}日` : dateStr;
+    if (dateStr === t) return `${md} · 今天`;
+    if (dateStr === yStr) return `${md} · 昨天`;
+    const wk = getWeekdayShort(dateStr);
+    return wk ? `${md} · ${wk}` : md;
+  }
+
+  function formatMonthLabel(ym) {
+    const m = /^(\d{4})-(\d{2})$/.exec(ym || "");
+    if (!m) return ym || "其他月份";
+    return `${m[1]}年${Number(m[2])}月`;
+  }
+
+  function getAvailableMonths() {
+    const map = new Map();
+    for (const r of state.recordings) {
+      const ym = (r.date || "").slice(0, 7) || "其他";
+      map.set(ym, (map.get(ym) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }
+
+  function renderSidebarMonthBar() {
+    const bar = $("#sidebarMonthBar");
+    if (!bar) return;
+    const months = getAvailableMonths();
+    $("#expandFabCount").textContent = `目录 · ${state.recordings.length}`;
+    if (months.length <= 1 && state.recordings.length <= 8) {
+      bar.innerHTML = "";
+      return;
+    }
+    const pills = [
+      `<button type="button" class="month-jump-pill ${state.sidebarMonthFilter === "all" ? "active" : ""}" data-mjump="all">全部 ${state.recordings.length}</button>`,
+      ...months.map(([ym, cnt]) => {
+        const shortLbl = /^\d{4}-\d{2}$/.test(ym) ? `${Number(ym.slice(5))}月 ${cnt}` : `${ym} ${cnt}`;
+        return `<button type="button" class="month-jump-pill ${state.sidebarMonthFilter === ym ? "active" : ""}" data-mjump="${esc(ym)}">${esc(shortLbl)}</button>`;
+      }),
+    ];
+    bar.innerHTML = pills.join("");
+    bar.querySelectorAll("[data-mjump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ym = btn.dataset.mjump;
+        state.sidebarMonthFilter = ym;
+        if (ym !== "all") {
+          state.expandedMonths.add(ym);
+          // 展开该月最新的 1 个日期
+          const firstInMonth = state.recordings.find((r) => (r.date || "").startsWith(ym));
+          if (firstInMonth?.date) state.expandedDates.add(firstInMonth.date);
+        }
+        renderSidebarMonthBar();
+        renderSidebarDateList();
+      });
+    });
+  }
+
+  function getFilteredSidebarRecordings() {
     const q = state.searchQuery.trim().toLowerCase();
-    const filtered = state.recordings.filter((r) => {
+    const matchedSet = q && state.serverSearchMatchedIds ? new Set(state.serverSearchMatchedIds) : null;
+
+    return state.recordings.filter((r) => {
+      if (state.sidebarMonthFilter !== "all" && !(r.date || "").startsWith(state.sidebarMonthFilter)) {
+        return false;
+      }
+      if (state.sidebarStatusFilter === "drafted" && !(r.draft_count > 0)) {
+        return false;
+      }
+      if (state.sidebarStatusFilter === "audio" && !r.has_audio) {
+        return false;
+      }
       if (!q) return true;
+      if (matchedSet && matchedSet.has(r.id)) return true;
       return (
         (r.title || "").toLowerCase().includes(q) ||
         (r.summary || "").toLowerCase().includes(q) ||
@@ -373,6 +497,25 @@
         (r.date || "").includes(q)
       );
     });
+  }
+
+  function updateSidebarBatchBar() {
+    const bar = $("#sidebarBatchBar");
+    if (!bar) return;
+    bar.classList.toggle("hidden", !state.batchMode);
+    $("#btnToggleBatchMode")?.classList.toggle("active", state.batchMode);
+    $("#sidebarBatchCount").textContent = `已选 ${state.batchSelectedIds.size} 条`;
+    if (!$("#batchMoveDateInput").value) {
+      $("#batchMoveDateInput").value = todayStr();
+    }
+  }
+
+  function renderSidebarDateList() {
+    const container = $("#dateGroupedList");
+    const q = state.searchQuery.trim();
+    const isSearching = Boolean(q);
+    const filtered = getFilteredSidebarRecordings();
+    updateSidebarBatchBar();
 
     if (!filtered.length) {
       container.innerHTML = `
@@ -381,64 +524,464 @@
             <rect x="11" y="5" width="10" height="15" rx="5" />
             <path d="M7.5 15.5a8.5 8.5 0 0 0 17 0M16 24v3.5" />
           </svg>
-          <div>${q ? "无匹配录音" : "暂无录音归档"}</div>
+          <div>${isSearching || state.sidebarStatusFilter !== "all" ? "无匹配录音" : "暂无录音归档"}</div>
         </div>`;
       return;
     }
 
-    const groupsMap = new Map();
+    // 按 月份 -> 日期 两级聚合
+    const monthMap = new Map();
+    const allVisibleDates = [];
     for (const r of filtered) {
       const d = r.date || "未标日期";
-      if (!groupsMap.has(d)) groupsMap.set(d, []);
-      groupsMap.get(d).push(r);
+      const ym = d.length >= 7 ? d.slice(0, 7) : "其他";
+      if (!monthMap.has(ym)) monthMap.set(ym, new Map());
+      const dMap = monthMap.get(ym);
+      if (!dMap.has(d)) {
+        dMap.set(d, []);
+        allVisibleDates.push(d);
+      }
+      dMap.get(d).push(r);
     }
 
-    const sortedDates = Array.from(groupsMap.keys()).sort((a, b) => b.localeCompare(a));
-    container.innerHTML = sortedDates
-      .map((dateStr) => {
-        const items = groupsMap.get(dateStr) || [];
-        const itemsHtml = items
-          .map((r) => {
-            const isActive = state.viewMode === "recording" && state.currentRec?.id === r.id;
-            const metaParts = [];
-            if (r.duration_label) metaParts.push(r.duration_label);
-            metaParts.push(`${(r.char_count || 0).toLocaleString()} 字`);
-            return `
-              <div class="rec-nav-item ${isActive ? "active" : ""}" data-rid="${r.id}">
-                <div class="rec-nav-title">${esc(formatDatedTitle(r.title, r.date))}</div>
-                <div class="rec-nav-meta">
-                  <span>${esc(metaParts.join(" · "))}</span>
-                  ${r.draft_count > 0 ? `<span class="draft-cnt-pill">${r.draft_count} 稿</span>` : ""}
-                </div>
-              </div>`;
-          })
-          .join("");
+    // 更新「全收 / 全展」按钮文字
+    const expandedVisibleCnt = allVisibleDates.filter((d) => state.expandedDates.has(d)).length;
+    const foldBtn = $("#btnToggleFoldAll");
+    if (foldBtn) {
+      foldBtn.textContent = expandedVisibleCnt > 1 ? "全收" : "全展";
+    }
+
+    const sortedMonths = Array.from(monthMap.keys()).sort((a, b) => b.localeCompare(a));
+    const showMonthHeader = sortedMonths.length > 1 || state.sidebarMonthFilter === "all";
+
+    container.innerHTML = sortedMonths
+      .map((ym) => {
+        const dMap = monthMap.get(ym);
+        const sortedDates = Array.from(dMap.keys()).sort((a, b) => b.localeCompare(a));
+        let monthRecTotal = 0;
+        sortedDates.forEach((d) => {
+          monthRecTotal += dMap.get(d).length;
+        });
+
+        const monthOpen = isSearching || state.sidebarMonthFilter !== "all" || state.expandedMonths.has(ym);
+
+        const datesHtml = monthOpen
+          ? `<div class="month-folder-body">` +
+            sortedDates
+              .map((dateStr) => {
+                const items = dMap.get(dateStr) || [];
+                const dateOpen = isSearching || state.expandedDates.has(dateStr);
+                const allDateChecked = state.batchMode && items.every((x) => state.batchSelectedIds.has(x.id));
+                const dayTopicSum = items.reduce((acc, x) => acc + (Number(x.topic_count) || 0), 0);
+
+                const itemsHtml = dateOpen
+                  ? `<div class="date-group-items">` +
+                    items
+                      .map((r) => {
+                        const isActive = state.viewMode === "recording" && state.currentRec?.id === r.id;
+                        const isBatchChk = state.batchSelectedIds.has(r.id);
+                        const metaParts = [];
+                        if (r.duration_label) metaParts.push(r.duration_label);
+                        metaParts.push(`${(r.char_count || 0).toLocaleString()} 字`);
+                        const hitReason = isSearching ? state.serverSearchReasons[String(r.id)] : "";
+                        const fullTitle = formatDatedTitle(r.title, r.date);
+
+                        return `
+                          <div class="rec-nav-item ${isActive ? "active" : ""}" data-rid="${r.id}" title="${esc(fullTitle)}">
+                            <div class="rec-item-row-top">
+                              ${
+                                state.batchMode
+                                  ? `<input type="checkbox" class="rec-batch-chk" data-bchk-rid="${r.id}" ${isBatchChk ? "checked" : ""} />`
+                                  : ""
+                              }
+                              <div class="rec-nav-title">${esc(fullTitle)}</div>
+                              ${
+                                !state.batchMode
+                                  ? `<div class="rec-inline-ops">
+                                      <button type="button" class="rec-mini-op" data-qren-rid="${r.id}" title="重命名">✎</button>
+                                      <button type="button" class="rec-mini-op op-del" data-qdel-rid="${r.id}" title="删除此条">−</button>
+                                    </div>`
+                                  : ""
+                              }
+                            </div>
+                            <div class="rec-nav-meta">
+                              <span>${esc(metaParts.join(" · "))}</span>
+                              <span class="rec-badges-right">
+                                ${hitReason ? `<span class="hit-reason-pill">${esc(hitReason)}</span>` : ""}
+                                ${r.topic_count > 0 ? `<span class="topic-cnt-pill">${r.topic_count} 题</span>` : ""}
+                                ${r.draft_count > 0 ? `<span class="draft-cnt-pill">${r.draft_count} 稿</span>` : ""}
+                              </span>
+                            </div>
+                          </div>`;
+                      })
+                      .join("") +
+                    `</div>`
+                  : "";
+
+                return `
+                  <div class="date-group ${dateOpen ? "open" : "folded"}">
+                    <div class="date-group-header" data-fold-date="${esc(dateStr)}">
+                      <div class="date-hdr-left">
+                        ${
+                          state.batchMode
+                            ? `<input type="checkbox" class="rec-batch-chk" data-bchk-date="${esc(dateStr)}" ${allDateChecked ? "checked" : ""} />`
+                            : `<span class="folder-chevron ${dateOpen ? "open" : ""}">${CHEVRON_SVG}</span>`
+                        }
+                        <span>${esc(formatCompactDateFolderLabel(dateStr))}</span>
+                      </div>
+                      <div class="date-hdr-right">
+                        ${!dateOpen && dayTopicSum > 0 ? `<span class="topic-cnt-pill">${dayTopicSum} 题</span>` : ""}
+                        <span class="date-cnt-badge">${items.length}</span>
+                        <button type="button" class="date-quick-add-btn" data-qadd-date="${esc(dateStr)}" title="往 ${esc(dateStr)} 新增录音">+</button>
+                      </div>
+                    </div>
+                    ${itemsHtml}
+                  </div>`;
+              })
+              .join("") +
+            `</div>`
+          : "";
 
         return `
-          <div class="date-group">
-            <div class="date-group-header">
-              <span>${esc(formatFriendlyDateGroup(dateStr))}</span>
-              <span>${items.length}</span>
-            </div>
-            <div class="date-group-items">${itemsHtml}</div>
+          <div class="month-folder">
+            ${
+              showMonthHeader
+                ? `<button type="button" class="month-folder-header" data-fold-month="${esc(ym)}">
+                    <span style="display:inline-flex;align-items:center;gap:4px;"><span class="folder-chevron ${monthOpen ? "open" : ""}">${CHEVRON_SVG}</span> ${esc(formatMonthLabel(ym))}</span>
+                    <span class="quiet-meta">${monthRecTotal} 条 · ${sortedDates.length} 天</span>
+                  </button>`
+                : ""
+            }
+            ${datesHtml}
           </div>`;
       })
       .join("");
 
+    // 月份折叠点击
+    container.querySelectorAll("[data-fold-month]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ym = btn.dataset.foldMonth;
+        if (state.expandedMonths.has(ym)) state.expandedMonths.delete(ym);
+        else {
+          state.expandedMonths.add(ym);
+          const firstInM = filtered.find((r) => (r.date || "").startsWith(ym));
+          if (firstInM?.date && !Array.from(state.expandedDates).some((d) => d.startsWith(ym))) {
+            state.expandedDates.add(firstInM.date);
+          }
+        }
+        renderSidebarDateList();
+      });
+    });
+
+    // 日期折叠点击
+    container.querySelectorAll("[data-fold-date]").forEach((hdr) => {
+      hdr.addEventListener("click", (e) => {
+        if (e.target.closest("[data-qadd-date]") || e.target.closest("[data-bchk-date]")) return;
+        const dt = hdr.dataset.foldDate;
+        if (state.expandedDates.has(dt)) state.expandedDates.delete(dt);
+        else state.expandedDates.add(dt);
+        renderSidebarDateList();
+      });
+    });
+
+    // 日期旁 "+" 直接往该天新增录音
+    container.querySelectorAll("[data-qadd-date]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        switchToUploadView(btn.dataset.qaddDate);
+      });
+    });
+
+    // 批量勾选整天
+    container.querySelectorAll("[data-bchk-date]").forEach((chk) => {
+      chk.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const dt = chk.dataset.bchkDate;
+        const dayRecs = filtered.filter((r) => (r.date || "未标日期") === dt);
+        dayRecs.forEach((r) => {
+          if (chk.checked) state.batchSelectedIds.add(r.id);
+          else state.batchSelectedIds.delete(r.id);
+        });
+        renderSidebarDateList();
+      });
+    });
+
+    // 批量勾选单条
+    container.querySelectorAll("[data-bchk-rid]").forEach((chk) => {
+      chk.addEventListener("click", (e) => e.stopPropagation());
+      chk.addEventListener("change", () => {
+        const rid = Number(chk.dataset.bchkRid);
+        if (chk.checked) state.batchSelectedIds.add(rid);
+        else state.batchSelectedIds.delete(rid);
+        updateSidebarBatchBar();
+      });
+    });
+
+    // 左栏就地快速改名
+    container.querySelectorAll("[data-qren-rid]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const rid = Number(btn.dataset.qrenRid);
+        const target = state.recordings.find((x) => x.id === rid);
+        if (!target) return;
+        const nextTitle = prompt("修改录音标题：", formatDatedTitle(target.title, target.date));
+        if (!nextTitle || !nextTitle.trim()) return;
+        try {
+          const res = await api(`/api/workbench/recordings/${rid}/update`, {
+            method: "POST",
+            json: { title: nextTitle.trim() },
+          });
+          if (res.recording) {
+            upsertSidebarRecordingMeta(res.recording);
+            if (state.currentRec?.id === rid) {
+              state.currentRec.title = res.recording.title;
+              renderCurrentRecordingHeader();
+            }
+          }
+          toast("标题已更新");
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
+    // 左栏就地快速删除 (−)
+    container.querySelectorAll("[data-qdel-rid]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const rid = Number(btn.dataset.qdelRid);
+        const target = state.recordings.find((x) => x.id === rid);
+        if (!target || !confirm(`确定删除录音「${formatDatedTitle(target.title, target.date)}」吗？`)) return;
+        await deleteSingleRecordingById(rid);
+      });
+    });
+
+    // 点击条目打开（或批量模式下切换勾选）
     container.querySelectorAll(".rec-nav-item").forEach((item) => {
-      item.addEventListener("click", () => selectRecording(Number(item.dataset.rid)));
+      item.addEventListener("click", (e) => {
+        if (e.target.closest(".rec-inline-ops") || e.target.closest(".rec-batch-chk")) return;
+        const rid = Number(item.dataset.rid);
+        if (state.batchMode) {
+          if (state.batchSelectedIds.has(rid)) state.batchSelectedIds.delete(rid);
+          else state.batchSelectedIds.add(rid);
+          renderSidebarDateList();
+          return;
+        }
+        selectRecording(rid);
+      });
     });
   }
 
-  function upsertSidebarRecordingMeta(rec, draftCountOverride = null) {
+  async function deleteSingleRecordingById(delId) {
+    try {
+      await api(`/api/workbench/recordings/${delId}/delete`, { method: "POST" });
+      state.recordings = state.recordings.filter((x) => x.id !== delId);
+      state.batchSelectedIds.delete(delId);
+      state.libSelectedIds.delete(delId);
+      renderSidebarMonthBar();
+      if (state.currentRec?.id === delId) {
+        state.currentRec = null;
+        if (state.viewMode === "recording") {
+          if (state.recordings.length) await selectRecording(state.recordings[0].id);
+          else switchToUploadView();
+        }
+      }
+      renderSidebarDateList();
+      if (state.viewMode === "library") renderLibraryView();
+      toast("已删除录音");
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function executeBatchRecordingsAction(idSet, action, targetDate = "") {
+    const ids = Array.from(idSet);
+    if (!ids.length) return toast("请先勾选至少 1 条录音");
+    if (action === "delete" && !confirm(`确定批量删除选中的 ${ids.length} 条录音及其关联稿件吗？`)) return;
+    try {
+      const res = await api("/api/workbench/recordings/batch", {
+        method: "POST",
+        json: { action, recordingIds: ids, targetDate },
+      });
+      if (action === "delete") {
+        const delSet = new Set(res.deletedIds || ids);
+        state.recordings = state.recordings.filter((r) => !delSet.has(r.id));
+        idSet.clear();
+        if (state.currentRec && delSet.has(state.currentRec.id)) {
+          state.currentRec = null;
+        }
+        toast(`已批量删除 ${delSet.size} 条录音`);
+      } else if (action === "move_date") {
+        const updMap = new Map((res.updated || []).map((u) => [u.id, u]));
+        state.recordings.forEach((r) => {
+          if (updMap.has(r.id)) {
+            r.date = updMap.get(r.id).date;
+            r.title = updMap.get(r.id).title;
+          }
+        });
+        state.recordings.sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
+        if (targetDate) {
+          state.expandedDates.add(targetDate);
+          state.expandedMonths.add(targetDate.slice(0, 7));
+        }
+        idSet.clear();
+        toast(`已将 ${updMap.size} 条录音迁移至 ${targetDate}`);
+      }
+      renderSidebarMonthBar();
+      renderSidebarDateList();
+      if (state.viewMode === "library") renderLibraryView();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  // ================= 2B. 全宽总库索引与批量管理视图 (#libraryView) =================
+
+  function switchToLibraryView() {
+    state.viewMode = "library";
+    $("#uploadView").classList.add("hidden");
+    $("#recordingView").classList.add("hidden");
+    $("#libraryView").classList.remove("hidden");
+    if (!$("#libTargetDateInput").value) $("#libTargetDateInput").value = todayStr();
+    renderLibraryView();
+    renderSidebarDateList();
+  }
+
+  function renderLibraryView() {
+    const months = getAvailableMonths();
+    const mBar = $("#libMonthPills");
+    if (mBar) {
+      mBar.innerHTML = [
+        `<button type="button" class="month-jump-pill ${state.libMonthFilter === "all" ? "active" : ""}" data-libm="all">全部 (${state.recordings.length})</button>`,
+        ...months.map(
+          ([ym, cnt]) =>
+            `<button type="button" class="month-jump-pill ${state.libMonthFilter === ym ? "active" : ""}" data-libm="${esc(ym)}">${esc(formatMonthLabel(ym))} (${cnt})</button>`
+        ),
+      ].join("");
+      mBar.querySelectorAll("[data-libm]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.libMonthFilter = btn.dataset.libm;
+          renderLibraryView();
+        });
+      });
+    }
+
+    const q = state.libSearchQuery.trim().toLowerCase();
+    const matchedSet = q && state.libSearchMatchedIds ? new Set(state.libSearchMatchedIds) : null;
+    const rows = state.recordings.filter((r) => {
+      if (state.libMonthFilter !== "all" && !(r.date || "").startsWith(state.libMonthFilter)) return false;
+      if (!q) return true;
+      if (matchedSet && matchedSet.has(r.id)) return true;
+      return (
+        (r.title || "").toLowerCase().includes(q) ||
+        (r.summary || "").toLowerCase().includes(q) ||
+        (r.date || "").includes(q)
+      );
+    });
+
+    const totalTopics = state.recordings.reduce((s, r) => s + (Number(r.topic_count) || 0), 0);
+    const totalDrafts = state.recordings.reduce((s, r) => s + (Number(r.draft_count) || 0), 0);
+    $("#librarySummaryMeta").textContent = `总库共 ${state.recordings.length} 条录音 · ${totalTopics} 个口播选题 · ${totalDrafts} 篇成稿（当前筛选 ${rows.length} 条）`;
+
+    const bBar = $("#libBatchToolbar");
+    bBar.classList.toggle("hidden", state.libSelectedIds.size === 0);
+    $("#libSelectedCountLabel").textContent = `已勾选 ${state.libSelectedIds.size} 条录音`;
+    $("#chkLibAll").checked = rows.length > 0 && rows.every((r) => state.libSelectedIds.has(r.id));
+
+    const tbody = $("#libTableBody");
+    tbody.innerHTML = rows
+      .map((r) => {
+        const chk = state.libSelectedIds.has(r.id);
+        const hit = q ? state.libSearchReasons[String(r.id)] : "";
+        return `
+          <tr>
+            <td><input type="checkbox" class="rec-batch-chk" data-libchk="${r.id}" ${chk ? "checked" : ""} /></td>
+            <td class="quiet-meta" style="white-space:nowrap;">${esc(r.date || "-")}</td>
+            <td>
+              <div class="lib-rec-title-link" data-libopen="${r.id}">${esc(formatDatedTitle(r.title, r.date))}</div>
+              ${r.summary ? `<div class="lib-rec-sum">${esc(r.summary)}</div>` : ""}
+              ${hit ? `<span class="hit-reason-pill" style="margin-top:4px;display:inline-block;">${esc(hit)}</span>` : ""}
+            </td>
+            <td class="quiet-meta">
+              ${r.duration_label ? `${esc(r.duration_label)}<br/>` : ""}
+              ${(r.char_count || 0).toLocaleString()} 字
+            </td>
+            <td>
+              ${r.topic_count > 0 ? `<span class="topic-cnt-pill">${r.topic_count} 个选题</span> ` : `<span class="quiet-meta">0 题</span> `}
+              ${r.draft_count > 0 ? `<span class="draft-cnt-pill">${r.draft_count} 稿</span>` : ""}
+            </td>
+            <td style="text-align:right;white-space:nowrap;">
+              <button type="button" class="text-action-btn" data-libopen="${r.id}">写稿</button>
+              <button type="button" class="text-action-btn" data-libren="${r.id}">改名</button>
+              <button type="button" class="text-danger-btn" style="padding:3px 7px;font-size:12px;" data-libdel="${r.id}">删除</button>
+            </td>
+          </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll("[data-libchk]").forEach((el) => {
+      el.addEventListener("change", () => {
+        const rid = Number(el.dataset.libchk);
+        if (el.checked) state.libSelectedIds.add(rid);
+        else state.libSelectedIds.delete(rid);
+        renderLibraryView();
+      });
+    });
+    tbody.querySelectorAll("[data-libopen]").forEach((el) => {
+      el.addEventListener("click", () => selectRecording(Number(el.dataset.libopen)));
+    });
+    tbody.querySelectorAll("[data-libren]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const rid = Number(el.dataset.libren);
+        const target = state.recordings.find((x) => x.id === rid);
+        if (!target) return;
+        const nt = prompt("修改录音标题：", formatDatedTitle(target.title, target.date));
+        if (!nt || !nt.trim()) return;
+        try {
+          const res = await api(`/api/workbench/recordings/${rid}/update`, { method: "POST", json: { title: nt.trim() } });
+          if (res.recording) upsertSidebarRecordingMeta(res.recording);
+          renderLibraryView();
+          toast("标题已更新");
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+    tbody.querySelectorAll("[data-libdel]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const rid = Number(el.dataset.libdel);
+        const target = state.recordings.find((x) => x.id === rid);
+        if (!target || !confirm(`确定删除「${formatDatedTitle(target.title, target.date)}」吗？`)) return;
+        await deleteSingleRecordingById(rid);
+      });
+    });
+
+    $("#chkLibAll").onchange = () => {
+      const checkAll = $("#chkLibAll").checked;
+      rows.forEach((r) => {
+        if (checkAll) state.libSelectedIds.add(r.id);
+        else state.libSelectedIds.delete(r.id);
+      });
+      renderLibraryView();
+    };
+  }
+
+  function upsertSidebarRecordingMeta(rec, draftCountOverride = null, topicCountOverride = null) {
     const idx = state.recordings.findIndex((x) => x.id === rec.id);
     const prevCnt = idx !== -1 ? state.recordings[idx].draft_count : 0;
+    const prevTpCnt = idx !== -1 ? state.recordings[idx].topic_count : 0;
     const merged = Object.assign({}, idx !== -1 ? state.recordings[idx] : {}, rec, {
       draft_count: draftCountOverride !== null ? draftCountOverride : (rec.draft_count ?? prevCnt ?? 0),
+      topic_count: topicCountOverride !== null ? topicCountOverride : (rec.topic_count ?? prevTpCnt ?? 0),
     });
     if (idx !== -1) state.recordings.splice(idx, 1, merged);
     else state.recordings.unshift(merged);
     state.recordings.sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
+    if (merged.date) {
+      state.expandedDates.add(merged.date);
+      state.expandedMonths.add(merged.date.slice(0, 7));
+    }
+    renderSidebarMonthBar();
     renderSidebarDateList();
   }
 
@@ -455,10 +998,11 @@
     if (isPaste) setTimeout(() => $("#newPasteTextInput").focus(), 30);
   }
 
-  function switchToUploadView() {
+  function switchToUploadView(prefillDate = "") {
     state.viewMode = "upload";
-    $("#newRecDate").value = todayStr();
+    $("#newRecDate").value = prefillDate && /^\d{4}-\d{2}-\d{2}$/.test(prefillDate) ? prefillDate : todayStr();
     setIntakeSubMode("audio");
+    $("#libraryView").classList.add("hidden");
     $("#uploadView").classList.remove("hidden");
     $("#recordingView").classList.add("hidden");
     $("#btnCancelUploadView").classList.toggle("hidden", !state.currentRec);
@@ -555,8 +1099,13 @@
       const data = await api(`/api/workbench/recordings/${recId}`);
       state.viewMode = "recording";
       state.currentRec = data.recording;
+      if (state.currentRec?.date) {
+        state.expandedDates.add(state.currentRec.date);
+        state.expandedMonths.add(state.currentRec.date.slice(0, 7));
+      }
       state.smTopics = data.topics || [];
-      state.selectedTopicId = state.smTopics[0]?.id || null;
+      state.topicDutyFilter = "all";
+      state.selectedTopicIds = state.smTopics.length ? [state.smTopics[0].id] : [];
       state.recDrafts = data.drafts || [];
       state.activeDraftId = state.recDrafts[0]?.id || null;
 
@@ -572,6 +1121,7 @@
         checked: true,
       }));
 
+      $("#libraryView").classList.add("hidden");
       $("#uploadView").classList.add("hidden");
       $("#recordingView").classList.remove("hidden");
 
@@ -725,14 +1275,14 @@
       if (res.recording) {
         state.currentRec = res.recording;
         state.smTopics = res.topics || state.smTopics;
-        state.selectedTopicId = state.smTopics[0]?.id || null;
+        state.selectedTopicIds = state.smTopics.length ? [state.smTopics[0].id] : [];
         state.keypoints = (res.recording.keypoints || []).map((k, i) => ({
           id: k.id || `kp_${i + 1}`,
           title: k.title || "",
           detail: k.detail || "",
           checked: true,
         }));
-        upsertSidebarRecordingMeta(state.currentRec);
+        upsertSidebarRecordingMeta(state.currentRec, null, state.smTopics.length);
         renderCurrentRecordingHeader();
         renderObjectiveBoxes();
         renderSelfMediaTopics();
@@ -745,29 +1295,114 @@
     }
   }
 
-  // ================= 4B. 自媒体口播选题池（标题 · 3秒钩子 · 金句） =================
+  // ================= 4B. 自媒体口播选题池（流量蓝框 / 人设紫框 / 变现琥珀金框 · 支持多选出稿） =================
 
-  function getSelectedTopic() {
-    return state.smTopics.find((t) => t.id === state.selectedTopicId) || null;
+  function resolveTopicDutyMeta(dutyRaw) {
+    const d = String(dutyRaw || "").trim();
+    if (d.includes("变现")) return { key: "变现", cls: "duty-monetize", chipCls: "chip-monetize" };
+    if (d.includes("人设")) return { key: "人设", cls: "duty-persona", chipCls: "chip-persona" };
+    return { key: "流量", cls: "duty-traffic", chipCls: "chip-traffic" };
+  }
+
+  function getSelectedTopics() {
+    const idSet = new Set(state.selectedTopicIds);
+    return state.smTopics.filter((t) => idSet.has(t.id));
+  }
+
+  function renderTopicsDutyFilterBar() {
+    const bar = $("#topicsDutyFilterBar");
+    if (!bar) return;
+    if (!state.smTopics.length) {
+      bar.innerHTML = "";
+      return;
+    }
+    const counts = { 流量: 0, 人设: 0, 变现: 0 };
+    state.smTopics.forEach((t) => {
+      const m = resolveTopicDutyMeta(t.duty);
+      counts[m.key] = (counts[m.key] || 0) + 1;
+    });
+
+    const items = [
+      { key: "all", label: `全部 ${state.smTopics.length}`, dot: false },
+      { key: "流量", label: `流量 ${counts["流量"]}`, dot: true },
+      { key: "人设", label: `人设 ${counts["人设"]}`, dot: true },
+      { key: "变现", label: `变现 ${counts["变现"]}`, dot: true },
+    ];
+    bar.innerHTML = items
+      .map(
+        (it) => `
+        <button type="button" class="duty-filter-pill ${state.topicDutyFilter === it.key ? "active" : ""}" data-dfilter="${esc(it.key)}">
+          ${it.dot ? `<span class="duty-dot" aria-hidden="true"></span>` : ""}
+          <span>${esc(it.label)}</span>
+        </button>`
+      )
+      .join("");
+
+    bar.querySelectorAll("[data-dfilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.topicDutyFilter = btn.dataset.dfilter;
+        renderSelfMediaTopics();
+      });
+    });
   }
 
   function renderSelectedTopicAnchor() {
     const bar = $("#selectedTopicAnchorBar");
-    const tp = getSelectedTopic();
-    if (!tp) {
-      bar.innerHTML = `<span class="quiet-meta">尚未选中口播选题（可先在上方提炼或点选一个口播选题）</span>`;
+    const selList = getSelectedTopics();
+    updateGenerateButtonLabel();
+
+    if (!selList.length) {
+      bar.innerHTML = `<span class="quiet-meta">尚未勾选口播选题（可在上方点选 1 个或多个选题出稿）</span>`;
       return;
     }
+
+    if (selList.length === 1) {
+      const tp = selList[0];
+      const dm = resolveTopicDutyMeta(tp.duty);
+      bar.innerHTML = `
+        <div class="anchor-topics-wrap">
+          <span class="anchor-topic-chip ${dm.chipCls}">${esc(tp.code || "选题")} · ${esc(dm.key)}</span>
+          <strong>${esc(tp.title)}</strong>
+          ${tp.hook_3s ? `<span class="quiet-meta">｜ 钩子：${esc(tp.hook_3s)}</span>` : ""}
+        </div>`;
+      return;
+    }
+
+    const chipsHtml = selList
+      .map((tp) => {
+        const dm = resolveTopicDutyMeta(tp.duty);
+        return `<span class="anchor-topic-chip ${dm.chipCls}" title="${esc(tp.title)}">${esc(tp.code || "选题")} · ${esc(tp.title.slice(0, 16))}${tp.title.length > 16 ? "…" : ""}</span>`;
+      })
+      .join("");
+
     bar.innerHTML = `
-      <span class="sm-code-pill">${esc(tp.code || "当前选题")}</span>
-      <strong>${esc(tp.title)}</strong>
-      ${tp.hook_3s ? `<span class="quiet-meta">｜ 钩子：${esc(tp.hook_3s)}</span>` : ""}
-    `;
+      <div class="anchor-topics-wrap">
+        <strong style="font-size:12.5px;white-space:nowrap;">已选 ${selList.length} 题：</strong>
+        ${chipsHtml}
+      </div>
+      <div class="segmented-capsule" role="radiogroup" aria-label="多选题出稿方式">
+        <button type="button" class="seg-pill ${state.multiTopicMode === "separate" ? "active" : ""}" data-mtmode="separate">逐题独立出稿 (${selList.length}篇)</button>
+        <button type="button" class="seg-pill ${state.multiTopicMode === "merge" ? "active" : ""}" data-mtmode="merge">多题合写一篇</button>
+      </div>`;
+
+    bar.querySelectorAll("[data-mtmode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.multiTopicMode = btn.dataset.mtmode === "merge" ? "merge" : "separate";
+        renderSelectedTopicAnchor();
+      });
+    });
   }
 
   function renderSelfMediaTopics() {
     const grid = $("#topicsCardsGrid");
-    $("#topicsCountPill").textContent = `${state.smTopics.length} 个选题`;
+    const validIds = new Set(state.smTopics.map((t) => t.id));
+    state.selectedTopicIds = state.selectedTopicIds.filter((id) => validIds.has(id));
+    if (!state.selectedTopicIds.length && state.smTopics.length) {
+      state.selectedTopicIds = [state.smTopics[0].id];
+    }
+
+    $("#topicsCountPill").textContent = `${state.smTopics.length} 个选题 · 已选 ${state.selectedTopicIds.length}`;
+    renderTopicsDutyFilterBar();
 
     if (!state.smTopics.length) {
       grid.innerHTML = `
@@ -778,23 +1413,44 @@
       return;
     }
 
-    if (!state.selectedTopicId || !state.smTopics.some((t) => t.id === state.selectedTopicId)) {
-      state.selectedTopicId = state.smTopics[0].id;
+    const visibleTopics = state.smTopics.filter((t) => {
+      if (state.topicDutyFilter === "all") return true;
+      return resolveTopicDutyMeta(t.duty).key === state.topicDutyFilter;
+    });
+
+    const allVisSelected = visibleTopics.length > 0 && visibleTopics.every((t) => state.selectedTopicIds.includes(t.id));
+    const selAllBtn = $("#btnToggleSelectAllTopics");
+    if (selAllBtn) {
+      selAllBtn.textContent = allVisSelected && visibleTopics.length > 1 ? "只选首题" : "全选本组";
     }
 
-    grid.innerHTML = state.smTopics
+    if (!visibleTopics.length) {
+      grid.innerHTML = `<div class="skill-empty-state"><div>当前分类下暂无选题，可切换上方分类或点击「+ 手动加选题」</div></div>`;
+      renderSelectedTopicAnchor();
+      return;
+    }
+
+    grid.innerHTML = visibleTopics
       .map((t, idx) => {
-        const isSel = t.id === state.selectedTopicId;
+        const isSel = state.selectedTopicIds.includes(t.id);
         const codeLabel = t.code || `选题 ${String(idx + 1).padStart(2, "0")}`;
+        const dm = resolveTopicDutyMeta(t.duty);
         return `
-          <article class="sm-topic-card ${isSel ? "selected" : ""}" data-tid="${t.id}">
+          <article class="sm-topic-card ${dm.cls} ${isSel ? "selected" : ""}" data-tid="${t.id}">
             <div class="sm-topic-top">
               <div class="sm-topic-badges">
+                <span class="sm-check-indicator" aria-hidden="true">
+                  ${
+                    isSel
+                      ? `<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2l2.5 2.5 5.1-5.3"/></svg>`
+                      : ""
+                  }
+                </span>
                 <span class="sm-code-pill">${esc(codeLabel)}</span>
-                ${t.duty ? `<span class="sm-duty-pill">${esc(t.duty)}</span>` : ""}
+                <span class="sm-duty-pill">${esc(dm.key)}</span>
               </div>
               <div class="sm-topic-right">
-                <span class="sm-pick-badge">${isSel ? "✓ 已选此题" : "点击选此题"}</span>
+                <span class="sm-pick-badge">${isSel ? "已勾选" : "勾选"}</span>
                 <button type="button" class="kp-remove" data-del-tid="${t.id}" title="移除选题">✕</button>
               </div>
             </div>
@@ -819,7 +1475,17 @@
     grid.querySelectorAll(".sm-topic-card").forEach((card) => {
       card.addEventListener("click", (e) => {
         if (e.target.closest("[data-del-tid]")) return;
-        state.selectedTopicId = Number(card.dataset.tid);
+        const tid = Number(card.dataset.tid);
+        const exIdx = state.selectedTopicIds.indexOf(tid);
+        if (exIdx !== -1) {
+          if (state.selectedTopicIds.length === 1) {
+            toast("请至少保留勾选 1 个口播选题（可直接勾选其他选题多选）");
+            return;
+          }
+          state.selectedTopicIds.splice(exIdx, 1);
+        } else {
+          state.selectedTopicIds.push(tid);
+        }
         renderSelfMediaTopics();
       });
     });
@@ -831,8 +1497,12 @@
         try {
           await api(`/api/workbench/topics/${tid}/delete`, { method: "POST" });
           state.smTopics = state.smTopics.filter((x) => x.id !== tid);
-          if (state.selectedTopicId === tid) {
-            state.selectedTopicId = state.smTopics[0]?.id || null;
+          state.selectedTopicIds = state.selectedTopicIds.filter((id) => id !== tid);
+          if (!state.selectedTopicIds.length && state.smTopics[0]) {
+            state.selectedTopicIds = [state.smTopics[0].id];
+          }
+          if (state.currentRec) {
+            upsertSidebarRecordingMeta(state.currentRec, null, state.smTopics.length);
           }
           renderSelfMediaTopics();
         } catch (err) {
@@ -869,10 +1539,11 @@
       const prevLen = state.smTopics.length;
       state.smTopics = res.topics || [];
       if (state.smTopics.length) {
-        state.selectedTopicId = replaceExisting
-          ? state.smTopics[0].id
-          : (state.smTopics[prevLen]?.id || state.smTopics[state.smTopics.length - 1].id);
+        state.selectedTopicIds = replaceExisting
+          ? [state.smTopics[0].id]
+          : [state.smTopics[prevLen]?.id || state.smTopics[state.smTopics.length - 1].id];
       }
+      if (state.currentRec) upsertSidebarRecordingMeta(state.currentRec, null, state.smTopics.length);
       renderSelfMediaTopics();
       toast(`已提炼 ${state.smTopics.length} 个自媒体口播选题`);
     } catch (e) {
@@ -893,18 +1564,23 @@
         method: "POST",
         json: {
           title,
+          duty: $("#customTopicDuty").value || "流量",
           hook_3s: $("#customTopicHook").value.trim(),
           golden_quote: $("#customTopicQuote").value.trim(),
           angle: $("#customTopicAngle").value.trim(),
         },
       });
       state.smTopics = res.topics || [];
-      state.selectedTopicId = state.smTopics[state.smTopics.length - 1]?.id || null;
+      const newest = state.smTopics[state.smTopics.length - 1];
+      if (newest && !state.selectedTopicIds.includes(newest.id)) {
+        state.selectedTopicIds.push(newest.id);
+      }
       $("#customTopicTitle").value = "";
       $("#customTopicHook").value = "";
       $("#customTopicQuote").value = "";
       $("#customTopicAngle").value = "";
       $("#customTopicDrawer").classList.add("hidden");
+      if (state.currentRec) upsertSidebarRecordingMeta(state.currentRec, null, state.smTopics.length);
       renderSelfMediaTopics();
       toast("已添加口播选题");
     } catch (e) {
@@ -951,7 +1627,7 @@
                 <span class="skill-sel-text">${isSel ? "✓ 已选" : "选用"}</span>
               </div>
               <div class="skill-card-name">${esc(g.name)}</div>
-              <div class="skill-card-desc">${esc(g.tagline || g.tone_keywords || "")}</div>
+              <div class="skill-card-desc">${esc(String(g.tagline || g.tone_keywords || "").replace(/\*\*/g, ""))}</div>
             </div>
             <div class="skill-card-foot">
               ${!isDef ? `<button type="button" class="skill-edit-btn" data-setdef-sid="${g.id}">设为默认</button>` : ""}
@@ -996,7 +1672,7 @@
       $("#editSkillName").value = skill.name || "";
       $("#editSkillTagline").value = skill.tagline || "";
       $("#editSkillContent").value = skill.content_md || "";
-      $("#btnDeleteSkill").classList.toggle("hidden", Boolean(skill.is_preset));
+      $("#btnDeleteSkill").classList.remove("hidden");
     } else {
       $("#skillEditorHeading").textContent = "新建语气 Skill";
       $("#editSkillId").value = "";
@@ -1182,9 +1858,9 @@
     const checkedKps = state.keypoints.filter((k) => k.checked);
     const pointsToUse = checkedKps.length ? checkedKps : state.keypoints;
 
-    const chosenTp = isRevise && curDraft?.topic_id
-      ? state.smTopics.find((t) => t.id === curDraft.topic_id)
-      : getSelectedTopic();
+    const selectedTopics = isRevise && curDraft?.topic_id
+      ? [state.smTopics.find((t) => t.id === curDraft.topic_id)].filter(Boolean)
+      : getSelectedTopics();
 
     const targetLengthMode = isRevise && curDraft?.length_mode ? curDraft.length_mode : state.lengthMode;
     const targetLengthLabel = targetLengthMode === "long_1000_plus" ? "1000字以上" : "300-500字";
@@ -1200,6 +1876,42 @@
       }
     }
 
+    // 组装待生成的「选题批次单元」：
+    // - 多选选题 + 逐题独立出稿 -> 每个选题各作为一个独立任务单元
+    // - 多选选题 + 多题合写一篇（或单题） -> 作为 1 个任务单元传入 topicIds
+    let topicUnits = [];
+    if (isRevise || selectedTopics.length <= 1 || state.multiTopicMode === "merge") {
+      topicUnits = [
+        {
+          label: selectedTopics.length > 1
+            ? `${selectedTopics.length}题合写`
+            : (selectedTopics[0]?.code || "当前选题"),
+          topicId: selectedTopics[0]?.id || null,
+          topicIds: selectedTopics.map((t) => t.id),
+          title: selectedTopics[0]?.title || state.currentRec.title || "逐字稿",
+        },
+      ];
+    } else {
+      topicUnits = selectedTopics.map((tp) => ({
+        label: tp.code || "选题",
+        topicId: tp.id,
+        topicIds: [tp.id],
+        title: tp.title || state.currentRec.title || "逐字稿",
+      }));
+    }
+
+    const jobs = [];
+    for (const tu of topicUnits) {
+      for (const eng of enginesToRun) {
+        jobs.push({
+          jobKey: `${tu.topicId || "nt"}_${eng.id}`,
+          tu,
+          eng,
+          tag: topicUnits.length > 1 ? `${tu.label}·${eng.label}` : eng.label,
+        });
+      }
+    }
+
     state.isStreaming = true;
     renderDraftsPanel();
     $("#btnGenerateNewDraft").disabled = true;
@@ -1209,22 +1921,23 @@
     const chosenSk = state.toneSkills.find((g) => g.id === skillIdsToUse[0]);
     const engineNamesStr = enginesToRun.map((e) => e.label).join(" + ");
     $("#activeDraftSkillPill").textContent = [chosenSk?.name, targetLengthLabel, engineNamesStr].filter(Boolean).join(" · ");
-    $("#draftStreamText").textContent = `正在启动 ${engineNamesStr}（${targetLengthLabel}）生成逐字稿…`;
+    $("#draftStreamText").textContent = `正在启动 ${jobs.length} 项生成任务（${targetLengthLabel}）…`;
     if (!isRevise) $("#draftEditorBody").value = "";
     $("#draftSectionBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
-    let livePreviewEngineId = enginesToRun[0]?.id || "";
+    let livePreviewJobKey = jobs[0]?.jobKey || "";
     const progressMap = {};
-    enginesToRun.forEach((e) => {
-      progressMap[e.id] = `${e.label}: 连接中…`;
+    jobs.forEach((j) => {
+      progressMap[j.jobKey] = `${j.tag}: 连接中…`;
     });
 
     const refreshMultiStatus = () => {
-      if (enginesToRun.length === 1) return;
-      $("#draftStreamText").textContent = "多引擎并行生成中 — " + enginesToRun.map((e) => progressMap[e.id]).join(" ｜ ");
+      if (jobs.length === 1) return;
+      $("#draftStreamText").textContent = "并行生成中 — " + jobs.map((j) => progressMap[j.jobKey]).join(" ｜ ");
     };
 
-    const runSingleEngineStream = async (eng) => {
+    const runSingleJobStream = async (job) => {
+      const { jobKey, tu, eng, tag } = job;
       const resp = await fetch("/api/workflow/generate-stream", {
         method: "POST",
         headers: {
@@ -1233,12 +1946,13 @@
         },
         body: JSON.stringify({
           recordingId: state.currentRec.id,
-          topicId: chosenTp ? chosenTp.id : null,
+          topicId: tu.topicId,
+          topicIds: tu.topicIds,
           targetDraftId: isRevise && curDraft ? curDraft.id : null,
           geneIds: skillIdsToUse,
           engineId: eng.id,
           lengthMode: targetLengthMode,
-          title: chosenTp?.title || state.currentRec.title || "逐字稿",
+          title: tu.title,
           summary: $("#recSummaryInput").value.trim(),
           selectedPoints: pointsToUse,
           transcript: $("#recTranscriptInput").value.trim(),
@@ -1254,7 +1968,7 @@
       }
       if (!resp.ok || !resp.body) {
         const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || `${eng.label} 生成失败 (${resp.status})`);
+        throw new Error(err.error || `${tag} 生成失败 (${resp.status})`);
       }
 
       const reader = resp.body.getReader();
@@ -1280,53 +1994,54 @@
           const payload = JSON.parse(dataLine);
 
           if (ev === "stage") {
-            if (enginesToRun.length === 1) {
+            if (jobs.length === 1) {
               $("#draftStreamText").textContent = payload.message || "生成中…";
             } else {
-              progressMap[eng.id] = `${eng.label}: ${payload.stage === "polishing" ? "口语润色中…" : "生成中…"}`;
+              progressMap[jobKey] = `${tag}: ${payload.stage === "polishing" ? "润色中…" : "生成中…"}`;
               refreshMultiStatus();
             }
           } else if (ev === "delta") {
             streamed += payload.text || "";
-            progressMap[eng.id] = `${eng.label}: ${countChars(streamed)} 字`;
+            progressMap[jobKey] = `${tag}: ${countChars(streamed)} 字`;
             refreshMultiStatus();
-            if (livePreviewEngineId === eng.id) {
+            if (livePreviewJobKey === jobKey) {
               $("#draftEditorBody").value = streamed;
               updateDraftStatsDisplay();
             }
           } else if (ev === "done") {
             const saved = payload.draft;
-            progressMap[eng.id] = `${eng.label}: ✓ 完成（${saved?.char_count || countChars(streamed)} 字）`;
+            progressMap[jobKey] = `${tag}: ✓ ${saved?.char_count || countChars(streamed)} 字`;
             refreshMultiStatus();
             if (saved) {
               const exIdx = state.recDrafts.findIndex((x) => x.id === saved.id);
               if (exIdx !== -1) state.recDrafts.splice(exIdx, 1, saved);
               else state.recDrafts.unshift(saved);
-              if (!state.activeDraftId || livePreviewEngineId === eng.id || enginesToRun.length === 1) {
+              if (!state.activeDraftId || livePreviewJobKey === jobKey || jobs.length === 1) {
                 state.activeDraftId = saved.id;
               }
               upsertSidebarRecordingMeta(state.currentRec, state.recDrafts.length);
+              renderDraftsPanel();
             }
             if (isRevise) $("#reviseDraftInput").value = "";
             return saved;
           } else if (ev === "error") {
-            progressMap[eng.id] = `${eng.label}: ✕ 失败`;
+            progressMap[jobKey] = `${tag}: ✕ 失败`;
             refreshMultiStatus();
-            if (livePreviewEngineId === eng.id) {
-              const fallbackEng = enginesToRun.find((x) => x.id !== eng.id && !String(progressMap[x.id]).includes("失败"));
-              if (fallbackEng) livePreviewEngineId = fallbackEng.id;
+            if (livePreviewJobKey === jobKey) {
+              const fallback = jobs.find((x) => x.jobKey !== jobKey && !String(progressMap[x.jobKey]).includes("失败"));
+              if (fallback) livePreviewJobKey = fallback.jobKey;
             }
-            throw new Error(`【${eng.label}】${payload.error || "生成中断"}`);
+            throw new Error(`【${tag}】${payload.error || "生成中断"}`);
           }
         }
       }
     };
 
     try {
-      const results = await Promise.allSettled(enginesToRun.map((eng) => runSingleEngineStream(eng)));
+      const results = await Promise.allSettled(jobs.map((j) => runSingleJobStream(j)));
       const failures = results.filter((r) => r.status === "rejected");
       failures.forEach((f) => {
-        toast(f.reason?.message || "部分引擎生成未完成");
+        toast(f.reason?.message || "部分任务生成未完成");
       });
     } finally {
       state.isStreaming = false;
@@ -1351,7 +2066,22 @@
     $("#authForm").addEventListener("submit", handleAuthSubmit);
     $("#btnLogout").addEventListener("click", handleLogout);
 
-    $("#btnNewRecordingView").addEventListener("click", switchToUploadView);
+    $("#btnNewRecordingView").addEventListener("click", () => switchToUploadView());
+    $("#btnOpenLibraryView").addEventListener("click", switchToLibraryView);
+    $("#btnLibNewRec").addEventListener("click", () => switchToUploadView());
+    $("#btnCloseLibraryView").addEventListener("click", () => {
+      if (state.currentRec) {
+        state.viewMode = "recording";
+        $("#libraryView").classList.add("hidden");
+        $("#recordingView").classList.remove("hidden");
+        renderSidebarDateList();
+      } else if (state.recordings.length) {
+        selectRecording(state.recordings[0].id);
+      } else {
+        switchToUploadView();
+      }
+    });
+
     $("#btnCancelUploadView").addEventListener("click", () => {
       if (state.currentRec) {
         state.viewMode = "recording";
@@ -1360,10 +2090,149 @@
         renderSidebarDateList();
       }
     });
+
+    // 左栏全文与选题秒搜（180ms 防抖请求后端 SQLite 全文索引）
     $("#sidebarSearchInput").addEventListener("input", (e) => {
       state.searchQuery = e.target.value;
+      clearTimeout(state.searchTimer);
+      const q = state.searchQuery.trim();
+      if (!q) {
+        state.serverSearchMatchedIds = null;
+        state.serverSearchReasons = {};
+        renderSidebarDateList();
+        return;
+      }
+      renderSidebarDateList();
+      state.searchTimer = setTimeout(async () => {
+        try {
+          const res = await api(`/api/workbench/search?q=${encodeURIComponent(q)}`);
+          if (state.searchQuery.trim() === q) {
+            state.serverSearchMatchedIds = res.matchedIds || [];
+            state.serverSearchReasons = res.reasons || {};
+            renderSidebarDateList();
+          }
+        } catch (_) {}
+      }, 180);
+    });
+
+    // 总库视图全文秒搜
+    $("#libSearchInput").addEventListener("input", (e) => {
+      state.libSearchQuery = e.target.value;
+      clearTimeout(state.libSearchTimer);
+      const q = state.libSearchQuery.trim();
+      if (!q) {
+        state.libSearchMatchedIds = null;
+        state.libSearchReasons = {};
+        renderLibraryView();
+        return;
+      }
+      renderLibraryView();
+      state.libSearchTimer = setTimeout(async () => {
+        try {
+          const res = await api(`/api/workbench/search?q=${encodeURIComponent(q)}`);
+          if (state.libSearchQuery.trim() === q) {
+            state.libSearchMatchedIds = res.matchedIds || [];
+            state.libSearchReasons = res.reasons || {};
+            renderLibraryView();
+          }
+        } catch (_) {}
+      }, 180);
+    });
+
+    // 左栏状态筛选芯片
+    $$("#sidebarFilterBar .mini-filter-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$("#sidebarFilterBar .mini-filter-chip").forEach((b) => b.classList.toggle("active", b === btn));
+        state.sidebarStatusFilter = btn.dataset.sfilter || "all";
+        renderSidebarDateList();
+      });
+    });
+
+    // 一键折叠 / 展开所有日期
+    $("#btnToggleFoldAll").addEventListener("click", () => {
+      const visible = getFilteredSidebarRecordings();
+      const visDates = Array.from(new Set(visible.map((r) => r.date || "未标日期")));
+      const expandedCnt = visDates.filter((d) => state.expandedDates.has(d)).length;
+      if (expandedCnt > 1) {
+        state.expandedDates.clear();
+      } else {
+        visDates.forEach((d) => {
+          state.expandedDates.add(d);
+          if (d.length >= 7) state.expandedMonths.add(d.slice(0, 7));
+        });
+      }
       renderSidebarDateList();
     });
+
+    // 左栏批量增减管理模式
+    $("#btnToggleBatchMode").addEventListener("click", () => {
+      state.batchMode = !state.batchMode;
+      if (!state.batchMode) state.batchSelectedIds.clear();
+      renderSidebarDateList();
+    });
+    $("#btnExitBatchMode").addEventListener("click", () => {
+      state.batchMode = false;
+      state.batchSelectedIds.clear();
+      renderSidebarDateList();
+    });
+    $("#chkSidebarSelectAll").addEventListener("change", (e) => {
+      const vis = getFilteredSidebarRecordings();
+      vis.forEach((r) => {
+        if (e.target.checked) state.batchSelectedIds.add(r.id);
+        else state.batchSelectedIds.delete(r.id);
+      });
+      renderSidebarDateList();
+    });
+    $("#btnBatchMoveDate").addEventListener("click", () => {
+      executeBatchRecordingsAction(state.batchSelectedIds, "move_date", $("#batchMoveDateInput").value);
+    });
+    $("#btnBatchDeleteRecs").addEventListener("click", () => {
+      executeBatchRecordingsAction(state.batchSelectedIds, "delete");
+    });
+
+    // 总库视图批量改日期与删除
+    $("#btnLibBatchMoveDate").addEventListener("click", () => {
+      executeBatchRecordingsAction(state.libSelectedIds, "move_date", $("#libTargetDateInput").value);
+    });
+    $("#btnLibBatchDelete").addEventListener("click", () => {
+      executeBatchRecordingsAction(state.libSelectedIds, "delete");
+    });
+
+    // 左栏收起/展开 + 右边缘拖拽调宽
+    const sidebarEl = $("#dateSidebar");
+    const savedWidth = Number(localStorage.getItem("koubo_sidebar_w") || 0);
+    if (savedWidth >= 248 && savedWidth <= 480 && sidebarEl) {
+      sidebarEl.style.width = `${savedWidth}px`;
+    }
+    $("#btnCollapseSidebar").addEventListener("click", () => {
+      state.sidebarCollapsed = true;
+      sidebarEl.classList.add("hidden");
+      $("#btnExpandSidebar").classList.remove("hidden");
+    });
+    $("#btnExpandSidebar").addEventListener("click", () => {
+      state.sidebarCollapsed = false;
+      sidebarEl.classList.remove("hidden");
+      $("#btnExpandSidebar").classList.add("hidden");
+    });
+    const resizer = $("#sidebarResizer");
+    if (resizer && sidebarEl) {
+      resizer.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        resizer.classList.add("dragging");
+        const onMove = (ev) => {
+          const w = Math.max(248, Math.min(480, ev.clientX));
+          sidebarEl.style.width = `${w}px`;
+          localStorage.setItem("koubo_sidebar_w", String(w));
+        };
+        const onUp = () => {
+          resizer.classList.remove("dragging");
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    }
 
     const drop = $("#newAudioDropzone");
     const audInp = $("#newAudioInput");
@@ -1465,6 +2334,21 @@
     });
 
     // 自媒体口播选题池事件
+    $("#btnToggleSelectAllTopics").addEventListener("click", () => {
+      const visible = state.smTopics.filter((t) => {
+        if (state.topicDutyFilter === "all") return true;
+        return resolveTopicDutyMeta(t.duty).key === state.topicDutyFilter;
+      });
+      if (!visible.length) return;
+      const allSel = visible.every((t) => state.selectedTopicIds.includes(t.id));
+      if (allSel && visible.length > 1) {
+        state.selectedTopicIds = [visible[0].id];
+      } else {
+        const merged = new Set([...state.selectedTopicIds, ...visible.map((t) => t.id)]);
+        state.selectedTopicIds = Array.from(merged);
+      }
+      renderSelfMediaTopics();
+    });
     $("#btnMineFromCheckedKps").addEventListener("click", () => runMineTopics({ fromCheckedOnly: true }));
     $("#btnRemineAllTopics").addEventListener("click", () => runMineTopics({ fromCheckedOnly: false }));
     $("#btnToggleCustomTopic").addEventListener("click", () => {

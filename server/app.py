@@ -270,6 +270,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             """
                             SELECT r.id, r.date, r.title, r.orig_filename, r.audio_rel_path,
                                    r.duration_label, r.summary, r.char_count, r.asr_engine_used, r.created_at,
+                                   (SELECT COUNT(*) FROM topics tp WHERE tp.workspace_id = r.workspace_id AND tp.recording_id = r.id) AS topic_count,
                                    (SELECT COUNT(*) FROM drafts dr WHERE dr.workspace_id = r.workspace_id AND dr.recording_id = r.id) AS draft_count
                             FROM recordings r
                             WHERE r.workspace_id = ?
@@ -307,6 +308,50 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         "recordings": recs,
                     },
                 )
+                return
+
+            if path == "/api/workbench/search":
+                q = (qs.get("q") or [""])[0].strip()
+                if not q:
+                    self._send_json(HTTPStatus.OK, {"ok": True, "matchedIds": [], "reasons": {}})
+                    return
+                like_pat = f"%{q}%"
+                reasons: dict[str, str] = {}
+                with get_conn() as conn:
+                    # 1. Match recording title / summary / raw_transcript
+                    r_hits = conn.execute(
+                        """
+                        SELECT id,
+                               CASE
+                                 WHEN title LIKE ? THEN '标题'
+                                 WHEN summary LIKE ? THEN '纪要'
+                                 ELSE '原文'
+                               END AS hit_src
+                        FROM recordings
+                        WHERE workspace_id = ?
+                          AND (title LIKE ? OR summary LIKE ? OR orig_filename LIKE ? OR date LIKE ? OR raw_transcript LIKE ?)
+                        """,
+                        (like_pat, like_pat, ws, like_pat, like_pat, like_pat, like_pat, like_pat),
+                    ).fetchall()
+                    for rh in r_hits:
+                        reasons[str(rh["id"])] = f"命中{rh['hit_src']}"
+
+                    # 2. Match self-media topics (title / 3s hook / golden quote / angle)
+                    t_hits = conn.execute(
+                        """
+                        SELECT DISTINCT recording_id
+                        FROM topics
+                        WHERE workspace_id = ? AND recording_id IS NOT NULL
+                          AND (title LIKE ? OR hook_3s LIKE ? OR takeaway LIKE ? OR quotes_json LIKE ?)
+                        """,
+                        (ws, like_pat, like_pat, like_pat, like_pat),
+                    ).fetchall()
+                    for th in t_hits:
+                        rid_s = str(th["recording_id"])
+                        reasons[rid_s] = f"{reasons[rid_s]}+选题" if rid_s in reasons else "命中选题"
+
+                matched_ids = [int(k) for k in reasons.keys()]
+                self._send_json(HTTPStatus.OK, {"ok": True, "matchedIds": matched_ids, "reasons": reasons})
                 return
 
             m_wb_rec = re.match(r"^/api/workbench/recordings/(\d+)$", path)
@@ -757,19 +802,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     ).fetchone()["c"]
                     code = f"选题 {int(cnt) + 1:02d}"
                     gq = (body.get("golden_quote") or "").strip()
+                    duty_in = (body.get("duty") or "流量").strip()
+                    duty_val = duty_in if duty_in in ("流量", "人设", "变现") else "流量"
                     conn.execute(
                         """
                         INSERT INTO topics(
                             workspace_id, recording_id, date, code, duty, priority, formula,
                             title, hook_3s, who_resonates, takeaway, identity_anchor,
                             quotes_json, source_anchor, format_rec, desensitize_note, status, created_at
-                        ) VALUES(?, ?, ?, ?, '口播', 'S', '', ?, ?, '', ?, '', ?, '', '45-60秒', '', 'candidate', ?)
+                        ) VALUES(?, ?, ?, ?, ?, 'S', '', ?, ?, '', ?, '', ?, '', '45-60秒', '', 'candidate', ?)
                         """,
                         (
                             ws,
                             rid,
                             ex["date"],
                             code,
+                            duty_val,
                             t_title[:90],
                             (body.get("hook_3s") or "").strip()[:90],
                             (body.get("angle") or "").strip(),
@@ -848,11 +896,64 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"ok": True, "recording": serialize_workbench_recording(upd)})
                 return
 
+            if path == "/api/workbench/recordings/batch":
+                body = self._read_json()
+                act = (body.get("action") or "").strip()
+                raw_ids = body.get("recordingIds") if isinstance(body.get("recordingIds"), list) else []
+                rids = [int(x) for x in raw_ids if str(x).isdigit()]
+                if not rids:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请先勾选至少 1 条录音"})
+                    return
+                placeholders = ",".join("?" for _ in rids)
+                if act == "delete":
+                    with get_conn() as conn:
+                        conn.execute(
+                            f"DELETE FROM drafts WHERE workspace_id = ? AND recording_id IN ({placeholders})",
+                            [ws, *rids],
+                        )
+                        conn.execute(
+                            f"DELETE FROM topics WHERE workspace_id = ? AND recording_id IN ({placeholders})",
+                            [ws, *rids],
+                        )
+                        conn.execute(
+                            f"DELETE FROM recordings WHERE workspace_id = ? AND id IN ({placeholders})",
+                            [ws, *rids],
+                        )
+                    self._send_json(HTTPStatus.OK, {"ok": True, "deletedIds": rids})
+                    return
+                if act == "move_date":
+                    target_date = (body.get("targetDate") or "").strip()
+                    if not re.match(r"^\d{4}-\d{2}-\d{2}$", target_date):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请选择有效的目标日期"})
+                        return
+                    updated_items = []
+                    with get_conn() as conn:
+                        rows = conn.execute(
+                            f"SELECT id, title FROM recordings WHERE workspace_id = ? AND id IN ({placeholders})",
+                            [ws, *rids],
+                        ).fetchall()
+                        for r in rows:
+                            nt = format_dated_recording_title(r["title"], target_date)
+                            conn.execute(
+                                "UPDATE recordings SET date = ?, title = ? WHERE id = ? AND workspace_id = ?",
+                                (target_date, nt, r["id"], ws),
+                            )
+                            conn.execute(
+                                "UPDATE topics SET date = ? WHERE recording_id = ? AND workspace_id = ?",
+                                (target_date, r["id"], ws),
+                            )
+                            updated_items.append({"id": int(r["id"]), "date": target_date, "title": nt})
+                    self._send_json(HTTPStatus.OK, {"ok": True, "updated": updated_items})
+                    return
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"不支持的批量操作：{act}"})
+                return
+
             m_rec_del = re.match(r"^/api/workbench/recordings/(\d+)/delete$", path)
             if m_rec_del:
                 rid = int(m_rec_del.group(1))
                 with get_conn() as conn:
                     conn.execute("DELETE FROM drafts WHERE recording_id = ? AND workspace_id = ?", (rid, ws))
+                    conn.execute("DELETE FROM topics WHERE recording_id = ? AND workspace_id = ?", (rid, ws))
                     conn.execute("DELETE FROM recordings WHERE id = ? AND workspace_id = ?", (rid, ws))
                 self._send_json(HTTPStatus.OK, {"ok": True, "deletedId": rid})
                 return
@@ -1239,7 +1340,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if m_gene_del:
                 gid = int(m_gene_del.group(1))
                 with get_conn() as conn:
-                    conn.execute("DELETE FROM skill_genes WHERE id = ? AND workspace_id = ? AND is_preset = 0", (gid, ws))
+                    conn.execute("DELETE FROM skill_genes WHERE id = ? AND workspace_id = ?", (gid, ws))
                 self._send_json(HTTPStatus.OK, {"ok": True, "genes": list_available_genes(ws)})
                 return
 
@@ -1621,22 +1722,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         recording_id = int(recording_id_raw) if str(recording_id_raw or "").isdigit() else None
         topic_id_raw = body.get("topicId")
         topic_id = int(topic_id_raw) if str(topic_id_raw or "").isdigit() else None
+        raw_topic_ids = body.get("topicIds") if isinstance(body.get("topicIds"), list) else []
+        topic_ids = [int(x) for x in raw_topic_ids if str(x).isdigit()]
+        if not topic_ids and topic_id:
+            topic_ids = [topic_id]
         target_draft_id_raw = body.get("targetDraftId")
         target_draft_id = int(target_draft_id_raw) if str(target_draft_id_raw or "").isdigit() else None
 
+        selected_topics: list[dict[str, Any]] = []
         selected_topic: dict[str, Any] | None = None
-        if topic_id:
+        if topic_ids:
+            placeholders = ",".join("?" for _ in topic_ids)
             with get_conn() as conn:
-                trow = conn.execute(
-                    "SELECT * FROM topics WHERE id = ? AND workspace_id = ?",
-                    (topic_id, ws),
-                ).fetchone()
-                if trow:
-                    selected_topic = serialize_topic_row(trow)
+                trows = conn.execute(
+                    f"SELECT * FROM topics WHERE workspace_id = ? AND id IN ({placeholders}) ORDER BY id ASC",
+                    [ws, *topic_ids],
+                ).fetchall()
+                by_id = {int(r["id"]): serialize_topic_row(r) for r in trows}
+                selected_topics = [by_id[tid] for tid in topic_ids if tid in by_id]
+                if selected_topics:
+                    selected_topic = selected_topics[0]
+                    topic_id = int(selected_topic["id"])
 
         gene_ids = body.get("geneIds") or []
         inline_skill_text = (body.get("inlineSkillText") or "").strip()
-        title = (selected_topic["title"] if selected_topic else (body.get("title") or "口播逐字稿")).strip()
+        if len(selected_topics) > 1:
+            codes_str = "+".join((t.get("code") or "选题") for t in selected_topics[:3])
+            title = f"{codes_str} 合并稿 · {selected_topics[0]['title']}"[:80]
+        else:
+            title = (selected_topic["title"] if selected_topic else (body.get("title") or "口播逐字稿")).strip()
         summary = (body.get("summary") or "").strip()
         selected_points = body.get("selectedPoints") if isinstance(body.get("selectedPoints"), list) else []
         raw_transcript = (body.get("transcript") or "").strip()
@@ -1660,6 +1774,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             summary=summary,
             selected_points=selected_points,
             selected_topic=selected_topic,
+            selected_topics=selected_topics,
             raw_transcript=raw_transcript,
             length_mode=length_mode,
             user_note=user_note,

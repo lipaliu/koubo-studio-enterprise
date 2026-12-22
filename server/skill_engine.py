@@ -560,6 +560,7 @@ def build_workflow_verbatim_prompts(
     summary: str = "",
     selected_points: list[Any] | None = None,
     selected_topic: dict[str, Any] | None = None,
+    selected_topics: list[dict[str, Any]] | None = None,
     raw_transcript: str = "",
     length_mode: str = "short_300_500",
     user_note: str = "",
@@ -617,6 +618,10 @@ def build_workflow_verbatim_prompts(
     points_str = "\n".join(points_lines) if points_lines else "（见下方录音背景）"
     transcript_excerpt = (raw_transcript or "").strip()[:tr_limit]
 
+    topics_list = [t for t in (selected_topics or []) if isinstance(t, dict) and (t.get("title") or "").strip()]
+    if not topics_list and selected_topic and (selected_topic.get("title") or "").strip():
+        topics_list = [selected_topic]
+
     if revise_prev.strip() and revise_inst.strip():
         user_prompt = f"""请保持【{gene_label}】的个人语气 Skill、目标篇幅档位【{len_label}】与零 AI 味要求，按我的修改意见调整下面这篇逐字稿（只输出修改后的纯逐字稿正文）：
 
@@ -625,13 +630,39 @@ def build_workflow_verbatim_prompts(
 
 【修改要求（最高优先级）】
 {revise_inst.strip()}"""
-    elif selected_topic and (selected_topic.get("title") or "").strip():
-        t_code = selected_topic.get("code") or ""
-        t_duty = selected_topic.get("duty") or "口播"
-        t_title = (selected_topic.get("title") or "").strip()
-        t_hook = (selected_topic.get("hook_3s") or "").strip()
-        t_quote = (selected_topic.get("golden_quote") or "").strip()
-        t_angle = (selected_topic.get("angle") or selected_topic.get("takeaway") or "").strip()
+    elif len(topics_list) > 1:
+        tp_blocks: list[str] = []
+        for idx, tp in enumerate(topics_list, start=1):
+            c_str = tp.get("code") or f"选题{idx}"
+            d_str = tp.get("duty") or "口播"
+            h_str = (tp.get("hook_3s") or "").strip()
+            q_str = (tp.get("golden_quote") or "").strip()
+            a_str = (tp.get("angle") or tp.get("takeaway") or "").strip()
+            tp_blocks.append(
+                f"{idx}. 【{c_str} · {d_str}】{(tp.get('title') or '').strip()}\n"
+                f"   - 钩子参考：{h_str}\n"
+                f"   - 核心金句：{q_str}\n"
+                f"   - 展开切口：{a_str}"
+            )
+        joined_tps = "\n".join(tp_blocks)
+        tr_sec = f"\n\n【原始录音事实与原话素材库（提取相关的真数字与真细节，隐去内部私名）】\n{transcript_excerpt}" if transcript_excerpt else ""
+        note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""
+        user_prompt = f"""请严格按照我的个人语气 Skill【{gene_label}】，按【{len_label}】篇幅规格，把下面我同时勾选的 {len(topics_list)} 个关联【自媒体口播选题】有机串联融合成一篇主线清晰、层层推进的口播逐字稿（不要生硬拼贴，用自然的说话过渡把这几个切口讲成一个完整通透的判断）：
+
+【目标字数规格】{len_label}（务必严格满足字数档位要求！）
+【本次合并撰写的 {len(topics_list)} 个已选口播选题】
+{joined_tps}
+
+【所属会议总结背景】
+{summary or '（见原始录音）'}{tr_sec}{note_sec}"""
+    elif len(topics_list) == 1:
+        only_tp = topics_list[0]
+        t_code = only_tp.get("code") or ""
+        t_duty = only_tp.get("duty") or "口播"
+        t_title = (only_tp.get("title") or "").strip()
+        t_hook = (only_tp.get("hook_3s") or "").strip()
+        t_quote = (only_tp.get("golden_quote") or "").strip()
+        t_angle = (only_tp.get("angle") or only_tp.get("takeaway") or "").strip()
         tr_sec = f"\n\n【原始录音事实与原话素材库（只取与本选题相关的真数字与真细节，隐去内部私名）】\n{transcript_excerpt}" if transcript_excerpt else ""
         note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""
         user_prompt = f"""请严格按照我的个人语气 Skill【{gene_label}】，按【{len_label}】篇幅规格，把下面选定的这一个【自媒体口播选题】写成一篇可直接开拍的口播逐字稿：
