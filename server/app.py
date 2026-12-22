@@ -42,10 +42,12 @@ from server.db import (
     now_str,
     sanitize_workspace_id,
     set_system_setting,
+    user_to_workspace_id,
     workspace_private_dir,
 )
 from server.llm_client import list_remote_models, normalize_base_url, stream_llm
 from server.seed_migration import (
+    ensure_user_account_initialized,
     ensure_workbench_starter_recording,
     ensure_workspace_starter_demo,
     seed_all_if_needed,
@@ -151,11 +153,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} - {fmt % args}\n")
 
+    def _user_name(self, qs: dict[str, list[str]] | None = None) -> str:
+        raw_hdr = self.headers.get("X-User-Name") or ""
+        if raw_hdr:
+            try:
+                return urllib.parse.unquote(raw_hdr).strip()[:48]
+            except Exception:
+                return raw_hdr.strip()[:48]
+        if qs and qs.get("user"):
+            return (qs["user"][0] or "").strip()[:48]
+        return ""
+
     def _ws_id(self, qs: dict[str, list[str]] | None = None) -> str:
-        hdr = self.headers.get("X-Workspace-Id") or ""
-        if not hdr and qs:
-            hdr = (qs.get("ws") or [""])[0]
-        return sanitize_workspace_id(hdr)
+        uname = self._user_name(qs)
+        if uname:
+            ws = user_to_workspace_id(uname)
+            ensure_user_account_initialized(ws, uname)
+            return ws
+        return "guest_empty"
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -221,37 +236,40 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            uname = self._user_name(qs)
             ws = self._ws_id(qs)
 
             if path == "/api/workbench/init":
-                ensure_workbench_starter_recording(ws)
                 cfg = get_model_settings()
                 base_skills = get_all_base_skills()
-                genes = list_available_genes(ws)
-                with get_conn() as conn:
-                    rec_rows = conn.execute(
-                        """
-                        SELECT r.id, r.date, r.title, r.orig_filename, r.audio_rel_path,
-                               r.duration_label, r.summary, r.char_count, r.asr_engine_used, r.created_at,
-                               (SELECT COUNT(*) FROM drafts dr WHERE dr.workspace_id = r.workspace_id AND dr.recording_id = r.id) AS draft_count
-                        FROM recordings r
-                        WHERE r.workspace_id = ?
-                        ORDER BY r.date DESC, r.id DESC
-                        LIMIT 200
-                        """,
-                        (ws,),
-                    ).fetchall()
-                    recs = []
-                    for r in rec_rows:
-                        item = dict(r)
-                        rel = (item.get("audio_rel_path") or "").strip()
-                        item["has_audio"] = bool(rel and (PROJECT_ROOT / rel).is_file())
-                        recs.append(item)
+                genes = list_available_genes(ws) if uname else []
+                recs = []
+                if uname:
+                    with get_conn() as conn:
+                        rec_rows = conn.execute(
+                            """
+                            SELECT r.id, r.date, r.title, r.orig_filename, r.audio_rel_path,
+                                   r.duration_label, r.summary, r.char_count, r.asr_engine_used, r.created_at,
+                                   (SELECT COUNT(*) FROM drafts dr WHERE dr.workspace_id = r.workspace_id AND dr.recording_id = r.id) AS draft_count
+                            FROM recordings r
+                            WHERE r.workspace_id = ?
+                            ORDER BY r.date DESC, r.id DESC
+                            LIMIT 200
+                            """,
+                            (ws,),
+                        ).fetchall()
+                        for r in rec_rows:
+                            item = dict(r)
+                            rel = (item.get("audio_rel_path") or "").strip()
+                            item["has_audio"] = bool(rel and (PROJECT_ROOT / rel).is_file())
+                            recs.append(item)
 
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
+                        "loggedIn": bool(uname),
+                        "userName": uname,
                         "workspaceId": ws,
                         "engineStatus": {
                             "hasApiKey": bool((cfg.get("apiKey") or "").strip()),
@@ -510,6 +528,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         ws = self._ws_id()
 
         try:
+            if path == "/api/auth/login":
+                body = self._read_json()
+                uname = (body.get("userName") or "").strip()[:48]
+                if not uname:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请输入你的名字登录"})
+                    return
+                ws_login = user_to_workspace_id(uname)
+                ensure_user_account_initialized(ws_login, uname)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "userName": uname,
+                        "workspaceId": ws_login,
+                    },
+                )
+                return
+
             # 0A. Date-Sorted Recording Workbench Endpoints
             if path == "/api/workbench/recordings/transcribe":
                 ctype = self.headers.get("Content-Type") or ""

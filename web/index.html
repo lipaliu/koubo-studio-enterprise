@@ -35,15 +35,15 @@
       <!-- 按日期分组排列的录音列表 -->
       <div id="dateGroupedList" class="sidebar-rec-list"></div>
 
-      <!-- 左下角：当前登录身份 & 我的默认语气 Skill -->
-      <div class="sidebar-profile" id="btnSwitchProfile" title="点击切换你的默认语气 Skill">
-        <div class="profile-avatar" id="profileAvatar">我</div>
+      <!-- 左下角：当前登录账号 -->
+      <div class="sidebar-profile" id="btnSwitchProfile" title="点击切换登录账号">
+        <div class="profile-avatar" id="profileAvatar">未</div>
         <div class="profile-info">
           <div class="profile-name-row">
-            <span id="profileNameLabel">我的工作身份</span>
-            <span class="profile-switch-link">切换 Skill</span>
+            <span id="profileNameLabel">未登录</span>
+            <span class="profile-switch-link">切换账号</span>
           </div>
-          <div id="profileSkillLabel" class="profile-skill-sub">默认语气：加载中…</div>
+          <div id="profileSkillLabel" class="profile-skill-sub">点击输入名字登录</div>
         </div>
       </div>
     </aside>
@@ -280,11 +280,7 @@
                 <div class="btn-group">
                   <label class="check-label">
                     <input type="checkbox" id="chkSetAsMyDefault" checked />
-                    <span>同时设为我登录时的默认语气 Skill</span>
-                  </label>
-                  <label class="check-label">
-                    <input type="checkbox" id="chkShareSkillGlobal" checked />
-                    <span>允许团队其他同事选用</span>
+                    <span>设为我的默认语气 Skill</span>
                   </label>
                 </div>
                 <div class="btn-group">
@@ -371,43 +367,30 @@
     </div>
   </div>
 
-  <!-- ================= 登录 / 选择我的默认语气 Skill 弹窗 ================= -->
+  <!-- ================= 极简账号登录弹窗（零预填虚构卡片，不同人登录各自独立空白） ================= -->
   <div id="loginSkillModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-card-wide">
+    <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h3>👋 选择你的工作身份与默认语气 Skill</h3>
-          <p class="muted-xs" style="margin:3px 0 0;">
-            系统已内置基础语气 Skill，你也可以上传或选择自己的专属语气；进入工作台后同一段录音总结一致，随时可换不同语气出稿。
+          <h3>登录录音写稿工作台</h3>
+          <p class="muted-xs" style="margin:4px 0 0;">
+            输入你的名字进入各自独立的工作台（新账号默认完全空白，自己上传录音与专属语气 Skill；底层统一共用自媒体传播与去 AI 味规范）。
           </p>
         </div>
-        <button type="button" id="btnCloseLoginModal" class="btn btn-ghost btn-xs">✕</button>
+        <button type="button" id="btnCloseLoginModal" class="btn btn-ghost btn-xs hidden">✕</button>
       </div>
       <div class="modal-body">
-        <div class="login-top-row">
-          <div style="flex:1;">
-            <label class="field-label" for="loginUserNameInput">你的称呼 / 名字</label>
-            <input id="loginUserNameInput" type="text" class="wf-input" placeholder="例如：畅总 / 编导小陈 / 运营阿杰" />
-          </div>
-          <div>
-            <label class="field-label">&nbsp;</label>
-            <label for="loginUploadSkillInput" class="btn btn-secondary" style="cursor:pointer;">
-              ⬆️ 上传我自己的语气 Skill (.md/.txt)
-              <input id="loginUploadSkillInput" type="file" multiple accept=".md,.txt,.json" hidden />
-            </label>
-          </div>
-        </div>
-
-        <label class="field-label" style="margin-top:14px;">点选你登录默认使用的「个人语气 Skill」：</label>
-        <div id="loginSkillsPickerGrid" class="skills-grid login-skills-scroll"></div>
-
-        <div class="base-rule-banner">
-          <strong>🏛️ 统一底层自媒体传播 Skill（所有人共用一致）：</strong>
-          <span>黄金前 3 秒明牌短钩 + Humanizer 五层去 AI 味规范 + 短视频口播单点打透节奏，在每次生成时自动与你选的个人语气叠加生效。</span>
-        </div>
+        <label class="field-label" for="loginUserNameInput">你的名字 / 登录账号</label>
+        <input
+          id="loginUserNameInput"
+          type="text"
+          class="wf-input"
+          placeholder="输入你的名字（回车直接进入）…"
+          autocomplete="off"
+        />
       </div>
       <div class="modal-foot">
-        <button type="button" id="btnConfirmLoginSkill" class="btn btn-primary">确认并进入工作台 →</button>
+        <button type="button" id="btnConfirmLoginSkill" class="btn btn-primary">进入我的工作台 →</button>
       </div>
     </div>
   </div>

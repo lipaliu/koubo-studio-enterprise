@@ -45,10 +45,10 @@ def list_available_genes(workspace_id: str) -> list[dict[str, Any]]:
         rows = conn.execute(
             """
             SELECT * FROM skill_genes
-            WHERE workspace_id = ? OR workspace_id = '__global__' OR is_shared = 1
-            ORDER BY CASE WHEN workspace_id = ? THEN 0 ELSE 1 END ASC, is_preset ASC, id DESC
+            WHERE workspace_id = ?
+            ORDER BY is_preset DESC, id DESC
             """,
-            (ws, ws),
+            (ws,),
         ).fetchall()
     out = []
     for r in rows:
@@ -57,7 +57,7 @@ def list_available_genes(workspace_id: str) -> list[dict[str, Any]]:
             d["samples"] = json.loads(d.get("samples_json") or "[]")
         except Exception:
             d["samples"] = []
-        d["isMine"] = d["workspace_id"] == ws
+        d["isMine"] = True
         out.append(d)
     return out
 
@@ -75,7 +75,7 @@ def get_genes_by_ids(workspace_id: str, gene_ids: list[int]) -> list[dict[str, A
             f"""
             SELECT * FROM skill_genes
             WHERE id IN ({placeholders})
-              AND (workspace_id = ? OR workspace_id = '__global__' OR is_shared = 1)
+              AND workspace_id = ?
             """,
             tuple(clean_ids) + (ws,),
         ).fetchall()

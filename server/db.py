@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,14 @@ def now_str() -> str:
 def sanitize_workspace_id(ws_id: str | None) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_\-]", "", (ws_id or "").strip())
     return cleaned[:64] if len(cleaned) >= 4 else "default_ws"
+
+
+def user_to_workspace_id(user_name: str | None) -> str:
+    norm = re.sub(r"\s+", " ", (user_name or "").strip()).lower()
+    if not norm:
+        return "guest_empty"
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:18]
+    return f"user_{digest}"
 
 
 def ensure_storage() -> None:

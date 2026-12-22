@@ -1,51 +1,31 @@
-/* Koubo · Date-Sorted Recording Workbench + Login Default Skill + Multi-Skill Drafts (app.js)
- * 1) 最左侧按日期分组排列录音归档；上传后自动转文字 + 客观总结提炼要点 + AI 自动重命名标题；
- * 2) 登录/进入时可选择或上传自己的默认语气 Skill（系统同时内置基础实战语气 Skill 与其他语气）；
- * 3) 同一段录音客观总结与要点完全一致，生成时可按自己的默认语气或切换任意语气 Skill 生成多版不同逐字稿并排对比，底层共享同一套自媒体传播与去 AI 味基础 Skill。
+/* Koubo · Per-User Isolated Date-Sorted Recording Workbench (app.js)
+ * - 按名字登录各自独立账号：其他人登录进来录音列表与个人语气 Skill 列表一律是干净空的，绝不预塞虚构预设卡；
+ * - 「刘量子」登录时自动内置本人真实的《刘量子 · 原声口播语气》Skill；
+ * - 同一段录音转文字与客观总结唯一固定，可在自己账号下用不同语气 Skill 生成多版逐字稿对比，底层共享统一的自媒体传播与去 AI 味底座。
  */
 (() => {
-  const WS_KEY = "koubo_v2_workspace_id";
-  const PROFILE_KEY = "koubo_v4_user_profile";
+  const LOGIN_USER_KEY = "koubo_v5_login_user";
 
-  function getOrCreateWorkspaceId() {
-    let ws = localStorage.getItem(WS_KEY);
-    if (!ws || ws.length < 6) {
-      ws = "ws_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-      localStorage.setItem(WS_KEY, ws);
-    }
-    return ws;
-  }
-
-  function loadSavedProfile() {
-    try {
-      const p = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
-      if (p && typeof p === "object") return p;
-    } catch (_) {}
-    return null;
+  function getDefaultSkillStorageKey(userName) {
+    return `koubo_v5_def_skill_${encodeURIComponent((userName || "").trim().toLowerCase())}`;
   }
 
   const state = {
-    wsId: getOrCreateWorkspaceId(),
+    userName: (localStorage.getItem(LOGIN_USER_KEY) || "").trim(),
     engineStatus: {},
     propagationBaseSkills: [],
     toneSkills: [],
 
-    // 用户登录选择的身份与默认语气 Skill
-    profile: loadSavedProfile(), // { userName: "", defaultSkillId: number }
-    loginTempSkillId: null,
-
-    // 当前框 03 选定用于本次生成的语气 Skill（每次切录音默认回到我的默认语气 Skill，也可临时点选别的 Skill 出另一版稿）
+    defaultSkillId: null,
     activeGenSkillId: null,
 
-    // 左侧按日期排列的录音归档
     recordings: [],
     searchQuery: "",
-    viewMode: "recording", // "recording" | "upload"
+    viewMode: "upload", // "recording" | "upload"
 
-    // 当前打开的录音及其关联的多语气逐字稿列表
     currentRec: null,
-    keypoints: [], // [{ id, title, detail, checked }]
-    recDrafts: [], // drafts belonging to currentRec.id
+    keypoints: [],
+    recDrafts: [],
     activeDraftId: null,
     isStreaming: false,
 
@@ -54,7 +34,6 @@
   };
 
   const $ = (s) => document.querySelector(s);
-  const $$ = (s) => Array.from(document.querySelectorAll(s));
 
   function esc(str) {
     return String(str ?? "")
@@ -70,10 +49,7 @@
 
   function todayStr() {
     const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
   function formatFriendlyDateGroup(dateStr) {
@@ -84,12 +60,11 @@
     const yStr = `${yd.getFullYear()}-${String(yd.getMonth() + 1).padStart(2, "0")}-${String(
       yd.getDate()
     ).padStart(2, "0")}`;
-
     const parts = dateStr.split("-");
     const md = parts.length === 3 ? `${Number(parts[1])}月${Number(parts[2])}日` : dateStr;
     if (dateStr === t) return `今天 · ${md}`;
     if (dateStr === yStr) return `昨天 · ${md}`;
-    return `${dateStr}`;
+    return dateStr;
   }
 
   function toast(msg) {
@@ -102,7 +77,10 @@
   }
 
   async function api(path, opts = {}) {
-    const headers = Object.assign({ "X-Workspace-Id": state.wsId }, opts.headers || {});
+    const headers = Object.assign({}, opts.headers || {});
+    if (state.userName) {
+      headers["X-User-Name"] = encodeURIComponent(state.userName);
+    }
     if (opts.json !== undefined) {
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.json);
@@ -115,34 +93,40 @@
     return data;
   }
 
-  // ================= 1. 初始化加载 & 登录选默认语气 Skill =================
+  // ================= 1. 登录与工作区初始化 =================
 
   async function boot() {
     $("#newRecDate").value = todayStr();
+    await refreshWorkbenchData();
+    if (!state.userName) {
+      openLoginModal(true);
+    }
+  }
+
+  async function refreshWorkbenchData() {
     try {
       const data = await api("/api/workbench/init");
       state.engineStatus = data.engineStatus || {};
       state.propagationBaseSkills = data.propagationBaseSkills || [];
       state.toneSkills = data.toneSkills || [];
       state.recordings = data.recordings || [];
+      state.currentRec = null;
+      state.recDrafts = [];
+      state.keypoints = [];
 
       renderEngineStatus();
-      syncProfileWithSkills();
+      syncDefaultSkillSelection();
       renderProfileFooter();
       renderSidebarDateList();
+      renderToneSkillsBar();
 
-      if (state.recordings.length) {
+      if (state.userName && state.recordings.length) {
         await selectRecording(state.recordings[0].id);
       } else {
         switchToUploadView();
       }
-
-      // 如果该浏览器尚未选择过登录身份与默认语气 Skill，弹出一次清爽的「选择我的默认语气 Skill」引导卡
-      if (!loadSavedProfile()) {
-        openLoginSkillModal();
-      }
     } catch (e) {
-      toast("初始化失败：" + e.message);
+      toast("加载失败：" + e.message);
     }
   }
 
@@ -151,7 +135,7 @@
     const txt = $("#engineDotText");
     if (state.engineStatus.hasApiKey) {
       pill.classList.add("ok");
-      pill.title = `当前模型：${state.engineStatus.model || "已连接"}`;
+      pill.title = `当前模型：${state.engineStatus.model || "在线"}`;
       txt.textContent = "已就绪";
     } else {
       pill.classList.remove("ok");
@@ -159,88 +143,88 @@
     }
   }
 
-  function getFirstFallbackSkillId() {
-    const mine = state.toneSkills.find((g) => g.isMine || !g.is_preset);
-    if (mine) return mine.id;
-    return state.toneSkills[0]?.id || null;
+  function syncDefaultSkillSelection() {
+    const validIds = new Set(state.toneSkills.map((g) => g.id));
+    let savedDef = state.userName ? Number(localStorage.getItem(getDefaultSkillStorageKey(state.userName)) || 0) : 0;
+    if (savedDef && validIds.has(savedDef)) {
+      state.defaultSkillId = savedDef;
+    } else {
+      state.defaultSkillId = state.toneSkills[0]?.id || null;
+      if (state.userName && state.defaultSkillId) {
+        localStorage.setItem(getDefaultSkillStorageKey(state.userName), String(state.defaultSkillId));
+      }
+    }
+    state.activeGenSkillId = state.defaultSkillId;
   }
 
-  function syncProfileWithSkills() {
-    const validIds = new Set(state.toneSkills.map((g) => g.id));
-    if (!state.profile) {
-      state.profile = {
-        userName: "我的工作台",
-        defaultSkillId: getFirstFallbackSkillId(),
-      };
-    } else if (!validIds.has(state.profile.defaultSkillId)) {
-      state.profile.defaultSkillId = getFirstFallbackSkillId();
+  function setMyDefaultSkill(skillId) {
+    state.defaultSkillId = skillId;
+    if (state.userName && skillId) {
+      localStorage.setItem(getDefaultSkillStorageKey(state.userName), String(skillId));
     }
-    if (!state.activeGenSkillId || !validIds.has(state.activeGenSkillId)) {
-      state.activeGenSkillId = state.profile.defaultSkillId;
-    }
+    renderProfileFooter();
+    renderToneSkillsBar();
   }
 
   function renderProfileFooter() {
-    const defSkill = state.toneSkills.find((g) => g.id === state.profile?.defaultSkillId);
-    const uname = (state.profile?.userName || "我的工作台").trim();
-    $("#profileAvatar").textContent = uname.slice(0, 1).toUpperCase();
-    $("#profileNameLabel").textContent = uname;
-    $("#profileSkillLabel").textContent = `默认语气：${defSkill ? defSkill.name : "未设置"}`;
+    if (!state.userName) {
+      $("#profileAvatar").textContent = "未";
+      $("#profileNameLabel").textContent = "未登录";
+      $("#profileSkillLabel").textContent = "点击输入名字登录";
+      return;
+    }
+    const defSk = state.toneSkills.find((g) => g.id === state.defaultSkillId);
+    $("#profileAvatar").textContent = state.userName.slice(0, 1).toUpperCase();
+    $("#profileNameLabel").textContent = state.userName;
+    $("#profileSkillLabel").textContent = defSk ? `默认语气：${defSk.name}` : "暂未添加个人语气 Skill";
   }
 
-  function openLoginSkillModal() {
-    $("#loginUserNameInput").value = state.profile?.userName === "我的工作台" ? "" : (state.profile?.userName || "");
-    state.loginTempSkillId = state.profile?.defaultSkillId || getFirstFallbackSkillId();
-    renderLoginSkillsPicker();
+  function openLoginModal(forceRequired = false) {
+    $("#loginUserNameInput").value = state.userName || "";
+    $("#btnCloseLoginModal").classList.toggle("hidden", forceRequired && !state.userName);
     $("#loginSkillModal").classList.remove("hidden");
+    setTimeout(() => $("#loginUserNameInput").focus(), 40);
   }
 
-  function renderLoginSkillsPicker() {
-    const grid = $("#loginSkillsPickerGrid");
-    grid.innerHTML = state.toneSkills
-      .map((g, idx) => {
-        const isSel = g.id === state.loginTempSkillId;
-        const isMine = g.isMine || !g.is_preset;
-        const tagLabel = isMine ? "我的专属语气" : idx === 0 ? "内置基础语气" : "内置语气";
-        return `
-          <div class="skill-card ${isSel ? "selected" : ""}" data-login-sid="${g.id}">
-            <div>
-              <div class="skill-card-top">
-                <span class="skill-tag ${isMine ? "mine" : idx === 0 ? "my-default" : ""}">${esc(tagLabel)}</span>
-                <span class="skill-sel-text">${isSel ? "✓ 设为默认" : "选择"}</span>
-              </div>
-              <div class="skill-card-name">${esc(g.name)}</div>
-              <div class="skill-card-desc">${esc(g.tagline || g.tone_keywords || "")}</div>
-            </div>
-          </div>`;
-      })
-      .join("");
-
-    grid.querySelectorAll("[data-login-sid]").forEach((el) => {
-      el.addEventListener("click", () => {
-        state.loginTempSkillId = Number(el.dataset.loginSid);
-        renderLoginSkillsPicker();
+  async function submitLogin() {
+    const uname = $("#loginUserNameInput").value.trim();
+    if (!uname) {
+      toast("请输入你的名字登录");
+      $("#loginUserNameInput").focus();
+      return;
+    }
+    const btn = $("#btnConfirmLoginSkill");
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userName: uname }),
       });
-    });
-  }
+      const data = await res.json();
+      if (!res.ok || data.ok === false) throw new Error(data.error || "登录失败");
 
-  function confirmLoginSkillSelection() {
-    const uname = $("#loginUserNameInput").value.trim() || "我的工作台";
-    const chosenId = state.loginTempSkillId || getFirstFallbackSkillId();
-    state.profile = { userName: uname, defaultSkillId: chosenId };
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(state.profile));
-    state.activeGenSkillId = chosenId;
-    renderProfileFooter();
-    renderToneSkillsBar();
-    $("#loginSkillModal").classList.add("hidden");
-    const sk = state.toneSkills.find((x) => x.id === chosenId);
-    toast(`已登录工作台 · 默认语气设为「${sk?.name || "已就绪"}」`);
+      state.userName = data.userName;
+      localStorage.setItem(LOGIN_USER_KEY, state.userName);
+      $("#loginSkillModal").classList.add("hidden");
+      await refreshWorkbenchData();
+      toast(`欢迎，${state.userName}`);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // ================= 2. 左侧按日期分组排列录音列表 =================
 
   function renderSidebarDateList() {
     const container = $("#dateGroupedList");
+    if (!state.userName) {
+      container.innerHTML = `<div class="empty-placeholder" style="margin:12px 4px;">请先输入名字登录你的工作台</div>`;
+      return;
+    }
+
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = state.recordings.filter((r) => {
       if (!q) return true;
@@ -259,7 +243,6 @@
       return;
     }
 
-    // 按日期聚合（后端已按 date DESC, id DESC 排好，这里严格保持日期降序）
     const groupsMap = new Map();
     for (const r of filtered) {
       const d = r.date || "未标日期";
@@ -300,9 +283,7 @@
       .join("");
 
     container.querySelectorAll(".rec-nav-item").forEach((item) => {
-      item.addEventListener("click", () => {
-        selectRecording(Number(item.dataset.rid));
-      });
+      item.addEventListener("click", () => selectRecording(Number(item.dataset.rid)));
     });
   }
 
@@ -326,11 +307,14 @@
     $("#uploadView").classList.remove("hidden");
     $("#recordingView").classList.add("hidden");
     $("#btnCancelUploadView").classList.toggle("hidden", !state.currentRec);
-    $("#wbBreadcrumbText").textContent = "新建录音归档 · 上传音频或粘贴文字";
+    $("#wbBreadcrumbText").textContent = state.userName
+      ? `${state.userName}的工作台 · 上传新录音或粘贴文字`
+      : "请先登录工作台";
     renderSidebarDateList();
   }
 
   async function handleNewAudioFiles(fileList) {
+    if (!state.userName) return openLoginModal(true);
     if (!fileList || !fileList.length) return;
     const filesArr = Array.from(fileList);
     const bar = $("#uploadProgressBar");
@@ -347,11 +331,8 @@
       const createdList = trRes.created || [];
       if (!createdList.length) throw new Error("未收到转写结果");
 
-      for (const rec of createdList) {
-        upsertSidebarRecordingMeta(rec, 0);
-      }
+      for (const rec of createdList) upsertSidebarRecordingMeta(rec, 0);
 
-      // 逐条执行客观总结 + 提炼要点 + AI 自动重命名标题
       let firstFinishedId = createdList[0].id;
       for (let i = 0; i < createdList.length; i++) {
         const rec = createdList[i];
@@ -376,6 +357,7 @@
   }
 
   async function handleCreateFromPastedText() {
+    if (!state.userName) return openLoginModal(true);
     const raw = $("#newPasteTextInput").value.trim();
     if (countChars(raw) < 15) {
       toast("请粘贴至少 15 字以上的录音文字或会议内容");
@@ -387,7 +369,7 @@
     const btn = $("#btnCreateFromPaste");
     btn.disabled = true;
     bar.classList.remove("hidden");
-    barTxt.textContent = "正在客观总结要点并 AI 自动重命名归档…";
+    barTxt.textContent = "正在总结要点并自动重命名标题…";
 
     try {
       const cr = await api("/api/workbench/recordings/create-text", {
@@ -395,7 +377,7 @@
         json: {
           date: $("#newRecDate").value || todayStr(),
           transcript: raw,
-          origFilename: "粘贴文字录入",
+          origFilename: "文字录入",
         },
       });
       const rec = cr.recording;
@@ -428,9 +410,8 @@
       state.recDrafts = data.drafts || [];
       state.activeDraftId = state.recDrafts[0]?.id || null;
 
-      // 切换录音时，框 03 默认回到当前用户登录设定的默认语气 Skill
-      if (state.profile?.defaultSkillId) {
-        state.activeGenSkillId = state.profile.defaultSkillId;
+      if (state.defaultSkillId) {
+        state.activeGenSkillId = state.defaultSkillId;
       }
 
       const kps = Array.isArray(state.currentRec.keypoints) ? state.currentRec.keypoints : [];
@@ -438,7 +419,7 @@
         id: k.id || `kp_${idx + 1}`,
         title: k.title || "",
         detail: k.detail || "",
-        checked: true, // 默认勾选全部核心要点，也可自由取消勾选只讲单点
+        checked: true,
       }));
 
       $("#uploadView").classList.add("hidden");
@@ -468,7 +449,7 @@
     const audioEl = $("#recAudioPlayer");
     if (r.has_audio) {
       playerWrap.classList.remove("hidden");
-      audioEl.src = `/api/workbench/recordings/${r.id}/audio?ws=${encodeURIComponent(state.wsId)}`;
+      audioEl.src = `/api/workbench/recordings/${r.id}/audio?user=${encodeURIComponent(state.userName)}`;
     } else {
       audioEl.pause();
       audioEl.removeAttribute("src");
@@ -605,41 +586,46 @@
     }
   }
 
-  // ================= 5. 框 03：选择个人语气 Skill & 新建/上传语气 Skill =================
+  // ================= 5. 框 03：个人语气 Skill（仅显示当前登录用户自己的 Skill，新用户默认为空） =================
 
   function renderToneSkillsBar() {
     const grid = $("#toneSkillsBar");
-    const myDefId = state.profile?.defaultSkillId;
     const activeSk = state.toneSkills.find((g) => g.id === state.activeGenSkillId);
+
+    if (!state.toneSkills.length) {
+      $("#currentGenSkillBadge").textContent = "未添加个人语气（使用底层基础传播规范）";
+      grid.innerHTML = `
+        <div class="empty-placeholder" style="grid-column:1/-1;">
+          你还没有内置自己的语气 Skill —— 点击右上角<strong>「⬆️ 上传本地 Skill (.md/.txt)」</strong>或<strong>「+ 新建我的语气 Skill」</strong>即可添加（可添加多个不同语气，在同一段录音下生成不同稿子）。
+        </div>`;
+      return;
+    }
+
     $("#currentGenSkillBadge").textContent = activeSk ? `当前选中：${activeSk.name}` : "请选择语气 Skill";
 
-    // 把用户登录绑定的「我的默认语气 Skill」排在第一位，方便一眼看到
     const ordered = [...state.toneSkills].sort((a, b) => {
-      if (a.id === myDefId) return -1;
-      if (b.id === myDefId) return 1;
-      const aMine = a.isMine || !a.is_preset ? 0 : 1;
-      const bMine = b.isMine || !b.is_preset ? 0 : 1;
-      return aMine - bMine;
+      if (a.id === state.defaultSkillId) return -1;
+      if (b.id === state.defaultSkillId) return 1;
+      return b.id - a.id;
     });
 
     grid.innerHTML = ordered
       .map((g) => {
         const isSel = g.id === state.activeGenSkillId;
-        const isMyDef = g.id === myDefId;
-        const isMine = g.isMine || !g.is_preset;
-        const badgeClass = isMyDef ? "my-default" : isMine ? "mine" : "";
-        const badgeText = isMyDef ? "★ 我的默认语气" : isMine ? "我的自定义语气" : "内置语气";
+        const isDef = g.id === state.defaultSkillId;
+        const tagText = isDef ? "★ 我的默认语气" : g.is_preset ? "内置个人语气" : "我的语气 Skill";
         return `
           <div class="skill-card ${isSel ? "selected" : ""}" data-gen-sid="${g.id}">
             <div>
               <div class="skill-card-top">
-                <span class="skill-tag ${badgeClass}">${esc(badgeText)}</span>
-                <span class="skill-sel-text">${isSel ? "✓ 本次使用" : "点击切换"}</span>
+                <span class="skill-tag ${isDef ? "my-default" : "mine"}">${esc(tagText)}</span>
+                <span class="skill-sel-text">${isSel ? "✓ 本次使用" : "点击选用"}</span>
               </div>
               <div class="skill-card-name">${esc(g.name)}</div>
               <div class="skill-card-desc">${esc(g.tagline || g.tone_keywords || "")}</div>
             </div>
             <div class="skill-card-foot">
+              ${!isDef ? `<button type="button" class="skill-edit-btn" data-setdef-sid="${g.id}">设为默认</button>` : ""}
               <button type="button" class="skill-edit-btn" data-edit-sid="${g.id}">查看/编辑</button>
             </div>
           </div>`;
@@ -648,9 +634,19 @@
 
     grid.querySelectorAll("[data-gen-sid]").forEach((card) => {
       card.addEventListener("click", (e) => {
-        if (e.target.closest("[data-edit-sid]")) return;
+        if (e.target.closest("[data-edit-sid]") || e.target.closest("[data-setdef-sid]")) return;
         state.activeGenSkillId = Number(card.dataset.genSid);
         renderToneSkillsBar();
+      });
+    });
+
+    grid.querySelectorAll("[data-setdef-sid]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const sid = Number(btn.dataset.setdefSid);
+        state.activeGenSkillId = sid;
+        setMyDefaultSkill(sid);
+        toast("已设为你的默认语气 Skill");
       });
     });
 
@@ -667,9 +663,7 @@
     const dr = $("#skillEditorDrawer");
     dr.classList.remove("hidden");
     if (skill) {
-      $("#skillEditorHeading").textContent = skill.is_preset
-        ? `基于「${skill.name}」修改并另存为我的语气 Skill`
-        : `编辑语气 Skill：${skill.name}`;
+      $("#skillEditorHeading").textContent = `编辑语气 Skill：${skill.name}`;
       $("#editSkillId").value = skill.id;
       $("#editSkillName").value = skill.name || "";
       $("#editSkillTagline").value = skill.tagline || "";
@@ -686,12 +680,13 @@
     $("#editSkillName").focus();
   }
 
-  async function uploadSkillFiles(fileList, bindAsLoginDefault = true) {
+  async function uploadSkillFiles(fileList) {
+    if (!state.userName) return openLoginModal(true);
     if (!fileList || !fileList.length) return;
     const fd = new FormData();
     for (const f of fileList) fd.append("files", f);
     fd.append("uploadMode", "direct");
-    fd.append("shareGlobal", "true");
+    fd.append("shareGlobal", "false");
 
     try {
       const res = await api("/api/genes/upload", { method: "POST", body: fd });
@@ -699,22 +694,18 @@
       const newId = res.created?.[0]?.id;
       if (newId) {
         state.activeGenSkillId = newId;
-        state.loginTempSkillId = newId;
-        if (bindAsLoginDefault) {
-          state.profile = Object.assign({}, state.profile || { userName: "我的工作台" }, { defaultSkillId: newId });
-          localStorage.setItem(PROFILE_KEY, JSON.stringify(state.profile));
-          renderProfileFooter();
-        }
+        if (!state.defaultSkillId) setMyDefaultSkill(newId);
       }
+      renderProfileFooter();
       renderToneSkillsBar();
-      if (!$("#loginSkillModal").classList.contains("hidden")) renderLoginSkillsPicker();
-      toast(`已导入语气 Skill：「${res.created?.[0]?.name || "成功"}」`);
+      toast(`已导入你的语气 Skill：「${res.created?.[0]?.name || "成功"}」`);
     } catch (e) {
       toast(e.message);
     }
   }
 
   async function saveSkillFromDrawer() {
+    if (!state.userName) return openLoginModal(true);
     const name = $("#editSkillName").value.trim();
     const content = $("#editSkillContent").value.trim();
     if (!name || !content) return toast("请填写语气 Skill 名称和规则内容");
@@ -728,27 +719,25 @@
           category: "persona",
           tagline: $("#editSkillTagline").value.trim(),
           content_md: content,
-          is_shared: $("#chkShareSkillGlobal").checked,
+          is_shared: false,
         },
       });
       state.toneSkills = res.genes || [];
       state.activeGenSkillId = res.savedGeneId;
-      if ($("#chkSetAsMyDefault").checked) {
-        state.profile = Object.assign({}, state.profile || { userName: "我的工作台" }, {
-          defaultSkillId: res.savedGeneId,
-        });
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(state.profile));
-        renderProfileFooter();
+      if ($("#chkSetAsMyDefault").checked || !state.defaultSkillId) {
+        setMyDefaultSkill(res.savedGeneId);
+      } else {
+        renderToneSkillsBar();
       }
       $("#skillEditorDrawer").classList.add("hidden");
-      renderToneSkillsBar();
-      toast("已保存个人语气 Skill！");
+      toast("已保存你的语气 Skill！");
     } catch (e) {
       toast(e.message);
     }
   }
 
   async function distillSkillFromDrawer() {
+    if (!state.userName) return openLoginModal(true);
     const content = $("#editSkillContent").value.trim();
     if (content.length < 20) return toast("请先贴入 1–2 篇代表你语气的样稿或写下至少 20 字风格说明");
     const btn = $("#btnDistillSkill");
@@ -761,20 +750,17 @@
           name: $("#editSkillName").value.trim(),
           category: "persona",
           samplesOrBrief: content,
-          shareGlobal: $("#chkShareSkillGlobal").checked,
+          shareGlobal: false,
         },
       });
       state.toneSkills = res.genes || [];
       state.activeGenSkillId = res.newGeneId;
-      if ($("#chkSetAsMyDefault").checked) {
-        state.profile = Object.assign({}, state.profile || { userName: "我的工作台" }, {
-          defaultSkillId: res.newGeneId,
-        });
-        localStorage.setItem(PROFILE_KEY, JSON.stringify(state.profile));
-        renderProfileFooter();
+      if ($("#chkSetAsMyDefault").checked || !state.defaultSkillId) {
+        setMyDefaultSkill(res.newGeneId);
+      } else {
+        renderToneSkillsBar();
       }
       $("#skillEditorDrawer").classList.add("hidden");
-      renderToneSkillsBar();
       toast("已从样稿提炼出你的专属语气 Skill！");
     } catch (e) {
       toast(e.message);
@@ -810,7 +796,7 @@
         const isAct = d.id === state.activeDraftId;
         return `
           <button type="button" class="draft-tab-btn ${isAct ? "active" : ""}" data-did="${d.id}">
-            <span>🗣️ ${esc(d.gene_label || "默认语气")}</span>
+            <span>🗣️ ${esc(d.gene_label || "基础传播规范")}</span>
             <span class="draft-tab-sub">${d.char_count || countChars(d.body_text)}字</span>
           </button>`;
       })
@@ -825,7 +811,7 @@
 
     if (active) {
       $("#draftEditorBody").value = active.body_text || "";
-      $("#activeDraftSkillPill").textContent = `语气：${active.gene_label || "内置 Skill"}`;
+      $("#activeDraftSkillPill").textContent = `语气：${active.gene_label || "基础规范"}`;
       updateDraftStatsDisplay();
     }
   }
@@ -848,7 +834,6 @@
       return;
     }
 
-    // 如果是微调已有某版稿件，沿用该版稿件对应的语气 Skill；如果是点「生成逐字稿」，使用框 03 当前选中的语气 Skill 新增一版标签页！
     let skillIdsToUse = state.activeGenSkillId ? [state.activeGenSkillId] : [];
     if (isRevise && curDraft?.gene_ids?.length) {
       skillIdsToUse = curDraft.gene_ids;
@@ -863,17 +848,17 @@
     $("#draftStreamBar").classList.remove("hidden");
 
     const chosenSk = state.toneSkills.find((g) => g.id === skillIdsToUse[0]);
-    $("#draftStreamText").textContent = `正在以「${chosenSk?.name || "所选语气"}」+ 底层自媒体传播底座撰写逐字稿…`;
+    $("#draftStreamText").textContent = `正在按「${chosenSk?.name || "底层自媒体传播规范"}」撰写逐字稿…`;
     if (!isRevise) $("#draftEditorBody").value = "";
     $("#draftSectionBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
     try {
+      const headers = { "Content-Type": "application/json" };
+      if (state.userName) headers["X-User-Name"] = encodeURIComponent(state.userName);
+
       const resp = await fetch("/api/workflow/generate-stream", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Workspace-Id": state.wsId,
-        },
+        headers,
         body: JSON.stringify({
           recordingId: state.currentRec.id,
           targetDraftId: isRevise && curDraft ? curDraft.id : null,
@@ -952,7 +937,6 @@
   // ================= 7. 事件绑定 =================
 
   function bindEvents() {
-    // 左侧与顶栏：上传新录音 & 搜索 & 个人默认语气切换
     $("#btnNewRecordingView").addEventListener("click", switchToUploadView);
     $("#btnTopUploadQuick").addEventListener("click", switchToUploadView);
     $("#btnCancelUploadView").addEventListener("click", () => {
@@ -969,12 +953,17 @@
       renderSidebarDateList();
     });
 
-    $("#btnSwitchProfile").addEventListener("click", openLoginSkillModal);
-    $("#btnCloseLoginModal").addEventListener("click", () => $("#loginSkillModal").classList.add("hidden"));
-    $("#btnConfirmLoginSkill").addEventListener("click", confirmLoginSkillSelection);
-    $("#loginUploadSkillInput").addEventListener("change", (e) => {
-      if (e.target.files.length) uploadSkillFiles(e.target.files, true);
-      e.target.value = "";
+    // 登录与切换账号
+    $("#btnSwitchProfile").addEventListener("click", () => openLoginModal(false));
+    $("#btnCloseLoginModal").addEventListener("click", () => {
+      if (state.userName) $("#loginSkillModal").classList.add("hidden");
+    });
+    $("#btnConfirmLoginSkill").addEventListener("click", submitLogin);
+    $("#loginUserNameInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitLogin();
+      }
     });
 
     // 查看统一底层自媒体传播 Skill
@@ -1025,7 +1014,7 @@
     });
     $("#btnCreateFromPaste").addEventListener("click", handleCreateFromPastedText);
 
-    // 录音标题点击重命名、改归属日期、AI重新命名、删除录音
+    // 录音标题重命名、日期修改、AI重命名、删除
     $("#recTitleInput").addEventListener("change", () => {
       const val = $("#recTitleInput").value.trim();
       if (val && state.currentRec && val !== state.currentRec.title) {
@@ -1061,7 +1050,7 @@
       }
     });
 
-    // 框 01 & 框 02：原文编辑、重新总结、要点勾选与添加
+    // 框 01 & 框 02
     $("#btnCopyTranscript").addEventListener("click", async () => {
       const t = $("#recTranscriptInput").value.trim();
       if (!t) return toast("原文为空");
@@ -1100,9 +1089,9 @@
       }
     });
 
-    // 框 03：语气 Skill 上传、新建、保存、提炼、删除
+    // 框 03：个人语气 Skill 上传、新建、保存、提炼、删除
     $("#uploadSkillFileInput").addEventListener("change", (e) => {
-      if (e.target.files.length) uploadSkillFiles(e.target.files, false);
+      if (e.target.files.length) uploadSkillFiles(e.target.files);
       e.target.value = "";
     });
     $("#btnOpenNewSkillDrawer").addEventListener("click", () => {
@@ -1119,7 +1108,7 @@
       try {
         const res = await api(`/api/genes/${sid}/delete`, { method: "POST" });
         state.toneSkills = res.genes || [];
-        syncProfileWithSkills();
+        syncDefaultSkillSelection();
         renderProfileFooter();
         renderToneSkillsBar();
         $("#skillEditorDrawer").classList.add("hidden");
@@ -1129,7 +1118,7 @@
       }
     });
 
-    // 框 04：生成新语气稿件、微调当前版、复制、保存、下载、删除单版、提词器
+    // 框 04
     $("#btnGenerateNewDraft").addEventListener("click", () => generateDraftForRecording({ isRevise: false }));
     $("#btnReviseCurrentDraft").addEventListener("click", () => generateDraftForRecording({ isRevise: true }));
     $("#reviseDraftInput").addEventListener("keydown", (e) => {
