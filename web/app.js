@@ -22,6 +22,8 @@
 
     currentRec: null,
     keypoints: [],
+    smTopics: [],
+    selectedTopicId: null,
     recDrafts: [],
     activeDraftId: null,
     isStreaming: false,
@@ -48,6 +50,14 @@
   function todayStr() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function formatDatedTitle(title, dateStr) {
+    const core = String(title || "未命名录音")
+      .replace(/^\s*(?:20\d{2}[-/.]?\d{2}[-/.]?\d{2})\s*[-_—·｜|]?\s*/, "")
+      .trim();
+    const compact = String(dateStr || "").replace(/\D+/g, "").slice(0, 8);
+    return compact.length === 8 ? `${compact} - ${core || "未命名录音"}` : core || "未命名录音";
   }
 
   function formatFriendlyDateGroup(dateStr) {
@@ -287,7 +297,7 @@
             metaParts.push(`${(r.char_count || 0).toLocaleString()} 字`);
             return `
               <div class="rec-nav-item ${isActive ? "active" : ""}" data-rid="${r.id}">
-                <div class="rec-nav-title">${esc(r.title || "未命名录音")}</div>
+                <div class="rec-nav-title">${esc(formatDatedTitle(r.title, r.date))}</div>
                 <div class="rec-nav-meta">
                   <span>${esc(metaParts.join(" · "))}</span>
                   ${r.draft_count > 0 ? `<span class="draft-cnt-pill">${r.draft_count} 稿</span>` : ""}
@@ -369,10 +379,10 @@
       let firstFinishedId = createdList[0].id;
       for (let i = 0; i < createdList.length; i++) {
         const rec = createdList[i];
-        barTxt.textContent = `正在总结并自动命名（${i + 1}/${createdList.length}）…`;
+        barTxt.textContent = `正在提炼会议要点与自媒体口播选题（${i + 1}/${createdList.length}）…`;
         const sumRes = await api(`/api/workbench/recordings/${rec.id}/summarize`, {
           method: "POST",
-          json: { keepManualTitle: false },
+          json: { keepManualTitle: false, autoMineTopics: true },
         });
         if (sumRes.recording) {
           upsertSidebarRecordingMeta(sumRes.recording, 0);
@@ -437,6 +447,8 @@
       const data = await api(`/api/workbench/recordings/${recId}`);
       state.viewMode = "recording";
       state.currentRec = data.recording;
+      state.smTopics = data.topics || [];
+      state.selectedTopicId = state.smTopics[0]?.id || null;
       state.recDrafts = data.drafts || [];
       state.activeDraftId = state.recDrafts[0]?.id || null;
 
@@ -457,6 +469,7 @@
 
       renderCurrentRecordingHeader();
       renderObjectiveBoxes();
+      renderSelfMediaTopics();
       renderToneSkillsBar();
       renderDraftsPanel();
       renderSidebarDateList();
@@ -476,7 +489,7 @@
     if (!r) return;
     $("#recDateInput").value = r.date || todayStr();
     const titleEl = $("#recTitleInput");
-    titleEl.value = r.title || "";
+    titleEl.value = formatDatedTitle(r.title, r.date);
     autoFitTextarea(titleEl);
     $("#recOrigFileBadge").textContent = r.orig_filename ? r.orig_filename : "";
     const durPart = r.duration_label ? `${r.duration_label} · ` : "";
@@ -599,10 +612,12 @@
     try {
       const res = await api(`/api/workbench/recordings/${state.currentRec.id}/summarize`, {
         method: "POST",
-        json: { transcript: raw, keepManualTitle: false },
+        json: { transcript: raw, keepManualTitle: false, autoMineTopics: true },
       });
       if (res.recording) {
         state.currentRec = res.recording;
+        state.smTopics = res.topics || state.smTopics;
+        state.selectedTopicId = state.smTopics[0]?.id || null;
         state.keypoints = (res.recording.keypoints || []).map((k, i) => ({
           id: k.id || `kp_${i + 1}`,
           title: k.title || "",
@@ -612,12 +627,180 @@
         upsertSidebarRecordingMeta(state.currentRec);
         renderCurrentRecordingHeader();
         renderObjectiveBoxes();
-        toast("已重新提炼要点");
+        renderSelfMediaTopics();
+        toast("已重新提炼会议要点与口播选题");
       }
     } catch (e) {
       toast(e.message);
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  // ================= 4B. 自媒体口播选题池（标题 · 3秒钩子 · 金句） =================
+
+  function getSelectedTopic() {
+    return state.smTopics.find((t) => t.id === state.selectedTopicId) || null;
+  }
+
+  function renderSelectedTopicAnchor() {
+    const bar = $("#selectedTopicAnchorBar");
+    const tp = getSelectedTopic();
+    if (!tp) {
+      bar.innerHTML = `<span class="quiet-meta">尚未选中口播选题（可先在上方提炼或点选一个口播选题）</span>`;
+      return;
+    }
+    bar.innerHTML = `
+      <span class="sm-code-pill">${esc(tp.code || "当前选题")}</span>
+      <strong>${esc(tp.title)}</strong>
+      ${tp.hook_3s ? `<span class="quiet-meta">｜ 钩子：${esc(tp.hook_3s)}</span>` : ""}
+    `;
+  }
+
+  function renderSelfMediaTopics() {
+    const grid = $("#topicsCardsGrid");
+    $("#topicsCountPill").textContent = `${state.smTopics.length} 个选题`;
+
+    if (!state.smTopics.length) {
+      grid.innerHTML = `
+        <div class="skill-empty-state">
+          <div>暂未提炼自媒体口播选题 —— 点击右上角「重新提炼选题」或上方「按勾选要点提炼选题 ↓」，即可从会议要点生成带标题、3 秒钩子与金句的口播选题卡</div>
+        </div>`;
+      renderSelectedTopicAnchor();
+      return;
+    }
+
+    if (!state.selectedTopicId || !state.smTopics.some((t) => t.id === state.selectedTopicId)) {
+      state.selectedTopicId = state.smTopics[0].id;
+    }
+
+    grid.innerHTML = state.smTopics
+      .map((t, idx) => {
+        const isSel = t.id === state.selectedTopicId;
+        const codeLabel = t.code || `选题 ${String(idx + 1).padStart(2, "0")}`;
+        return `
+          <article class="sm-topic-card ${isSel ? "selected" : ""}" data-tid="${t.id}">
+            <div class="sm-topic-top">
+              <div class="sm-topic-badges">
+                <span class="sm-code-pill">${esc(codeLabel)}</span>
+                ${t.duty ? `<span class="sm-duty-pill">${esc(t.duty)}</span>` : ""}
+              </div>
+              <div class="sm-topic-right">
+                <span class="sm-pick-badge">${isSel ? "✓ 已选此题" : "点击选此题"}</span>
+                <button type="button" class="kp-remove" data-del-tid="${t.id}" title="移除选题">✕</button>
+              </div>
+            </div>
+
+            <h4 class="sm-topic-title">${esc(t.title)}</h4>
+
+            ${
+              t.hook_3s
+                ? `<div class="sm-hook-box"><span class="sm-hook-label">3 秒钩子</span>${esc(t.hook_3s)}</div>`
+                : ""
+            }
+            ${
+              t.golden_quote
+                ? `<div class="sm-quote-box"><span class="sm-quote-tag">金句</span>${esc(t.golden_quote)}</div>`
+                : ""
+            }
+            ${t.angle ? `<div class="sm-angle-text">${esc(t.angle)}</div>` : ""}
+          </article>`;
+      })
+      .join("");
+
+    grid.querySelectorAll(".sm-topic-card").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-del-tid]")) return;
+        state.selectedTopicId = Number(card.dataset.tid);
+        renderSelfMediaTopics();
+      });
+    });
+
+    grid.querySelectorAll("[data-del-tid]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const tid = Number(btn.dataset.delTid);
+        try {
+          await api(`/api/workbench/topics/${tid}/delete`, { method: "POST" });
+          state.smTopics = state.smTopics.filter((x) => x.id !== tid);
+          if (state.selectedTopicId === tid) {
+            state.selectedTopicId = state.smTopics[0]?.id || null;
+          }
+          renderSelfMediaTopics();
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
+    renderSelectedTopicAnchor();
+  }
+
+  async function runMineTopics({ fromCheckedOnly = false } = {}) {
+    if (!state.currentRec) return;
+    const checkedKps = state.keypoints.filter((k) => k.checked);
+    if (fromCheckedOnly && !checkedKps.length) {
+      return toast("请先勾选至少 1 条会议要点");
+    }
+
+    const bar = $("#topicsMiningBar");
+    bar.classList.remove("hidden");
+    $("#btnRemineAllTopics").disabled = true;
+    $("#btnMineFromCheckedKps").disabled = true;
+    $("#topicsSectionBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    try {
+      const replaceExisting = !fromCheckedOnly || state.smTopics.length === 0;
+      const res = await api(`/api/workbench/recordings/${state.currentRec.id}/mine-topics`, {
+        method: "POST",
+        json: {
+          focusKeypoints: fromCheckedOnly ? checkedKps : null,
+          replaceExisting,
+        },
+      });
+      const prevLen = state.smTopics.length;
+      state.smTopics = res.topics || [];
+      if (state.smTopics.length) {
+        state.selectedTopicId = replaceExisting
+          ? state.smTopics[0].id
+          : (state.smTopics[prevLen]?.id || state.smTopics[state.smTopics.length - 1].id);
+      }
+      renderSelfMediaTopics();
+      toast(`已提炼 ${state.smTopics.length} 个自媒体口播选题`);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      bar.classList.add("hidden");
+      $("#btnRemineAllTopics").disabled = false;
+      $("#btnMineFromCheckedKps").disabled = false;
+    }
+  }
+
+  async function saveCustomTopic() {
+    if (!state.currentRec) return;
+    const title = $("#customTopicTitle").value.trim();
+    if (!title) return toast("请填写口播标题");
+    try {
+      const res = await api(`/api/workbench/recordings/${state.currentRec.id}/custom-topic`, {
+        method: "POST",
+        json: {
+          title,
+          hook_3s: $("#customTopicHook").value.trim(),
+          golden_quote: $("#customTopicQuote").value.trim(),
+          angle: $("#customTopicAngle").value.trim(),
+        },
+      });
+      state.smTopics = res.topics || [];
+      state.selectedTopicId = state.smTopics[state.smTopics.length - 1]?.id || null;
+      $("#customTopicTitle").value = "";
+      $("#customTopicHook").value = "";
+      $("#customTopicQuote").value = "";
+      $("#customTopicAngle").value = "";
+      $("#customTopicDrawer").classList.add("hidden");
+      renderSelfMediaTopics();
+      toast("已添加口播选题");
+    } catch (e) {
+      toast(e.message);
     }
   }
 
@@ -836,9 +1019,11 @@
     tabsBar.innerHTML = state.recDrafts
       .map((d) => {
         const isAct = d.id === state.activeDraftId;
+        const linkedTp = d.topic_id ? state.smTopics.find((t) => t.id === d.topic_id) : null;
+        const tpPrefix = linkedTp ? `${linkedTp.code || "选题"} · ` : "";
         return `
           <button type="button" class="draft-tab-btn ${isAct ? "active" : ""}" data-did="${d.id}">
-            <span>${esc(d.gene_label || "默认成稿")}</span>
+            <span>${esc(tpPrefix + (d.gene_label || "默认成稿"))}</span>
             <span class="draft-tab-sub">${d.char_count || countChars(d.body_text)} 字</span>
           </button>`;
       })
@@ -884,6 +1069,10 @@
     const checkedKps = state.keypoints.filter((k) => k.checked);
     const pointsToUse = checkedKps.length ? checkedKps : state.keypoints;
 
+    const chosenTp = isRevise && curDraft?.topic_id
+      ? state.smTopics.find((t) => t.id === curDraft.topic_id)
+      : getSelectedTopic();
+
     state.isStreaming = true;
     renderDraftsPanel(); // 立即展开成稿面并进入流式生成态
     $("#btnGenerateNewDraft").disabled = true;
@@ -892,7 +1081,9 @@
 
     const chosenSk = state.toneSkills.find((g) => g.id === skillIdsToUse[0]);
     $("#activeDraftSkillPill").textContent = chosenSk ? chosenSk.name : "";
-    $("#draftStreamText").textContent = chosenSk ? `正在按「${chosenSk.name}」生成…` : "正在生成逐字稿…";
+    $("#draftStreamText").textContent = chosenTp
+      ? `正在将「${chosenTp.code || "所选选题"}」按「${chosenSk?.name || "基础规范"}」生成逐字稿…`
+      : `正在按「${chosenSk?.name || "基础规范"}」生成逐字稿…`;
     if (!isRevise) $("#draftEditorBody").value = "";
     $("#draftSectionBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
@@ -905,9 +1096,10 @@
         },
         body: JSON.stringify({
           recordingId: state.currentRec.id,
+          topicId: chosenTp ? chosenTp.id : null,
           targetDraftId: isRevise && curDraft ? curDraft.id : null,
           geneIds: skillIdsToUse,
-          title: state.currentRec.title || "逐字稿",
+          title: chosenTp?.title || state.currentRec.title || "逐字稿",
           summary: $("#recSummaryInput").value.trim(),
           selectedPoints: pointsToUse,
           transcript: $("#recTranscriptInput").value.trim(),
@@ -1107,6 +1299,15 @@
         addKp();
       }
     });
+
+    // 自媒体口播选题池事件
+    $("#btnMineFromCheckedKps").addEventListener("click", () => runMineTopics({ fromCheckedOnly: true }));
+    $("#btnRemineAllTopics").addEventListener("click", () => runMineTopics({ fromCheckedOnly: false }));
+    $("#btnToggleCustomTopic").addEventListener("click", () => {
+      $("#customTopicDrawer").classList.toggle("hidden");
+    });
+    $("#btnCloseCustomTopic").addEventListener("click", () => $("#customTopicDrawer").classList.add("hidden"));
+    $("#btnSaveCustomTopic").addEventListener("click", saveCustomTopic);
 
     $("#uploadSkillFileInput").addEventListener("change", (e) => {
       if (e.target.files.length) uploadSkillFiles(e.target.files);

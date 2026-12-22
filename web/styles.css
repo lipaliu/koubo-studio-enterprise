@@ -283,6 +283,176 @@ body {
   padding: 7.5px 16px;
 }
 
+.btn-xs-pad {
+  font-size: 12px;
+  padding: 4px 11px;
+}
+
+/* 自媒体口播选题池（标题 · 3秒钩子 · 金句） */
+.topics-stage-sheet {
+  background: var(--sheet-bg);
+  border-radius: var(--r-sheet);
+  border: 1px solid var(--line-subtle);
+  box-shadow: var(--shadow-sheet);
+  padding: 20px 22px 22px;
+}
+
+.tone-dot-amber {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px rgba(255, 149, 0, 0.2);
+}
+
+.topics-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.sm-topic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 15px 16px;
+  border-radius: 16px;
+  background: var(--inset-bg);
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sm-topic-card:hover {
+  background: #f1f2f8;
+  border-color: rgba(0, 113, 227, 0.24);
+}
+
+.sm-topic-card.selected {
+  background: #ffffff;
+  border-color: var(--blue);
+  box-shadow: 0 8px 22px rgba(0, 113, 227, 0.11);
+}
+
+.sm-topic-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sm-topic-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sm-code-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: rgba(29, 29, 31, 0.08);
+  color: var(--ink-1);
+}
+
+.sm-duty-pill {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+}
+
+.sm-topic-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sm-pick-badge {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink-3);
+}
+
+.sm-topic-card.selected .sm-pick-badge {
+  color: #ffffff;
+  background: var(--blue);
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+}
+
+.sm-topic-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.42;
+  color: var(--ink-1);
+}
+
+.sm-hook-box {
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(0, 113, 227, 0.07);
+  border-left: 3px solid var(--blue);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-1);
+}
+
+.sm-hook-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--blue);
+  margin-right: 5px;
+}
+
+.sm-quote-box {
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--amber-bg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--amber-ink);
+  font-weight: 550;
+}
+
+.sm-quote-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(133, 70, 0, 0.14);
+  padding: 1px 6px;
+  border-radius: 5px;
+  margin-right: 6px;
+}
+
+.sm-angle-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.selected-topic-anchor {
+  margin-top: 14px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(94, 92, 230, 0.18);
+  font-size: 13px;
+  color: var(--ink-1);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.selected-topic-anchor:empty {
+  display: none;
+}
+
 /* 成组通透胶囊控制（toolbar.png 规范） */
 .capsule-toolbar {
   display: inline-flex;

@@ -286,38 +286,100 @@
             ></textarea>
           </div>
 
-          <!-- 右对开：总结与提炼要点 -->
+          <!-- 右对开：会议总结与要点 -->
           <div class="split-pane split-pane-right">
             <div class="pane-bar">
               <div class="pane-title-group">
-                <h3>总结与要点</h3>
+                <h3>会议总结与要点</h3>
                 <span id="kpCountBadge" class="count-pill count-pill-amber">0 条要点</span>
               </div>
-              <button type="button" id="btnToggleAllKps" class="text-action-btn">全选</button>
+              <div class="btn-group">
+                <button type="button" id="btnToggleAllKps" class="text-action-btn">全选</button>
+                <button type="button" id="btnMineFromCheckedKps" class="capsule-solo-btn btn-xs-pad" title="按当前勾选的会议要点定向提炼口播选题">
+                  按勾选要点提炼选题 ↓
+                </button>
+              </div>
             </div>
 
             <div class="summary-inset-card">
-              <label class="micro-label" for="recSummaryInput">内容总结</label>
+              <label class="micro-label" for="recSummaryInput">会议总结</label>
               <textarea
                 id="recSummaryInput"
                 class="summary-textarea"
                 rows="3"
-                placeholder="内容总结…"
+                placeholder="会议核心总结…"
               ></textarea>
             </div>
 
             <div class="keypoints-block">
               <div class="kp-head-row">
-                <span class="micro-label">提炼要点</span>
+                <span class="micro-label">会议要点</span>
                 <span id="kpSelectedLabel" class="quiet-meta">已选 0</span>
               </div>
               <div id="keypointsContainer" class="keypoints-list"></div>
               <div class="add-kp-pill">
-                <input id="addKpInput" type="text" placeholder="补充一条要点，回车添加" aria-label="补充要点" />
+                <input id="addKpInput" type="text" placeholder="补充一条会议要点，回车添加" aria-label="补充要点" />
                 <button type="button" id="btnAddKp">添加</button>
               </div>
             </div>
           </div>
+        </section>
+
+        <!-- 3. 自媒体口播选题面（金句 · 标题 · 3秒钩子 —— 点选其一送入下方语气 Skill 出稿） -->
+        <section id="topicsSectionBox" class="topics-stage-sheet" aria-label="自媒体口播选题池">
+          <div class="script-sheet-head">
+            <div class="pane-title-group">
+              <span class="tone-dot-amber" aria-hidden="true"></span>
+              <h3>自媒体口播选题</h3>
+              <span class="quiet-meta">标题 · 3 秒钩子 · 金句（点选一个选题结合下方 Skill 出稿）</span>
+              <span id="topicsCountPill" class="count-pill count-pill-amber">0 个选题</span>
+            </div>
+
+            <div class="capsule-toolbar capsule-toolbar-sm" role="group" aria-label="选题操作">
+              <button type="button" id="btnRemineAllTopics" class="cap-btn">重新提炼选题</button>
+              <span class="cap-sep"></span>
+              <button type="button" id="btnToggleCustomTopic" class="cap-btn">+ 手动加选题</button>
+            </div>
+          </div>
+
+          <div id="topicsMiningBar" class="status-ribbon hidden" role="status" aria-live="polite" style="margin:0 0 14px;">
+            <span class="amber-pulse"></span>
+            <span id="topicsMiningText">正在从会议要点提炼自媒体口播选题、3 秒钩子与金句…</span>
+          </div>
+
+          <!-- 按需展开：手动新增口播选题 -->
+          <div id="customTopicDrawer" class="skill-drawer hidden" style="margin:0 0 14px;">
+            <div class="skill-drawer-head">
+              <strong>手动新增口播选题</strong>
+              <button type="button" id="btnCloseCustomTopic" class="icon-circle-btn icon-circle-sm" aria-label="收起">✕</button>
+            </div>
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="customTopicTitle">口播标题</label>
+                <input id="customTopicTitle" type="text" class="studio-input" placeholder="例如：交了十五万定金的项目，不听操盘手直接退钱" />
+              </div>
+              <div>
+                <label class="field-label" for="customTopicHook">3 秒开头钩子</label>
+                <input id="customTopicHook" type="text" class="studio-input" placeholder="12-25 字开口第一句话" />
+              </div>
+            </div>
+            <div class="form-row-2" style="margin-top:10px;">
+              <div>
+                <label class="field-label" for="customTopicQuote">核心金句（可选）</label>
+                <input id="customTopicQuote" type="text" class="studio-input" placeholder="最扎心的一句商业真话" />
+              </div>
+              <div>
+                <label class="field-label" for="customTopicAngle">展开切口（可选）</label>
+                <input id="customTopicAngle" type="text" class="studio-input" placeholder="拿哪件真事或数字展开" />
+              </div>
+            </div>
+            <div class="skill-drawer-foot">
+              <span></span>
+              <button type="button" id="btnSaveCustomTopic" class="btn-primary-solid btn-sm-pad">添加选题</button>
+            </div>
+          </div>
+
+          <div id="topicsCardsGrid" class="topics-cards-grid"></div>
         </section>
 
         <!-- 3. 个人语气 Skill 创作坞（#5E5CE6 淡紫承载面：明确区分“语气创作”与上方“客观原文”） -->
@@ -385,7 +447,8 @@
             </div>
           </div>
 
-          <!-- 创作发射条：补充叮嘱 + 实蓝主操作焦点 -->
+          <!-- 创作发射条：当前选中选题锚点 + 补充叮嘱 + 实蓝主操作焦点 -->
+          <div id="selectedTopicAnchorBar" class="selected-topic-anchor"></div>
           <div class="launch-dock-bar">
             <input
               id="genExtraNoteInput"
@@ -397,7 +460,7 @@
               <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 2.5l1.6 4.4L15 8.5l-4.4 1.6L9 14.5l-1.6-4.4L3 8.5l4.4-1.6L9 2.5z" />
               </svg>
-              <span>生成逐字稿</span>
+              <span>结合选题与 Skill 生成逐字稿</span>
             </button>
           </div>
         </section>

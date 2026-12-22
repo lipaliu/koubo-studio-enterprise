@@ -525,17 +525,17 @@ def build_workflow_verbatim_prompts(
     title: str = "",
     summary: str = "",
     selected_points: list[Any] | None = None,
+    selected_topic: dict[str, Any] | None = None,
     raw_transcript: str = "",
     user_note: str = "",
     revise_prev: str = "",
     revise_inst: str = "",
 ) -> tuple[str, str, list[str], str]:
     """
-    框对框极简工作流第 5 框专用：
-    基于「总结与选中的提炼要点 + 原始录音事实 + 用户内置的个人 Skill（叠加底层去 AI 味规范）」，
-    直接输出干净、无任何冗余标签的成片口播逐字稿。
+    基于「选定的自媒体口播选题（标题 · 3秒钩子 · 金句 · 切口） + 会议要点与原始录音事实 + 用户个人语气 Skill（叠加底层自媒体传播与去 AI 味规范）」，
+    直接输出干净、无冗余标签、已脱敏内部人名的成片口播逐字稿。
     """
-    base_blocks = ["## 【底层基础写稿规范（静默护航：抓人开头 + 彻底去 AI 味）】"]
+    base_blocks = ["## 【底层基础写稿规范（静默护航：自媒体抓人开头 + 彻底去 AI 味）】"]
     for idx, sk in enumerate(active_base_skills, start=1):
         if sk.get("category") in ("locked", "default_on"):
             base_blocks.append(f"### 基础规范 {idx}：{sk['name']}\n{sk['content_md'].strip()}")
@@ -545,8 +545,8 @@ def build_workflow_verbatim_prompts(
         gene_label = "自定义内置 Skill" if not implanted_genes else f"{gene_label} + 补充规则"
         gene_block += f"\n\n### 用户额外内置的个人 Skill 规则（高优先级遵循）：\n{inline_skill_text.strip()}"
 
-    system_prompt = f"""你是专业的口播逐字稿撰稿引擎。
-你的任务是：把用户录音提炼出的【核心要点】与【原始录音事实细节】，严格按照用户内置的【个人写稿 Skill】口吻与节奏，写成一篇**直接可以照着念的成片逐字稿**。
+    system_prompt = f"""你是专业的自媒体口播逐字稿撰稿引擎。
+你的任务是：围绕用户选定的【自媒体口播选题（标题、3 秒钩子、核心金句、展开切口）】，结合原始录音里的真实案例与数字细节，严格按照用户内置的【个人语气 Skill】口吻与句长节奏，写成一篇**直接可以对外开录发布的成片口播逐字稿**。
 
 {chr(10).join(base_blocks)}
 
@@ -557,11 +557,11 @@ def build_workflow_verbatim_prompts(
 ---
 
 ## 【成片逐字稿输出铁律】
-1. **只输出纯逐字稿正文**：不要输出标题、不要输出 `[备选开头]` 标签、不要加 `**星号加粗**`、不要写 `(镜头推近)` 之类的括号舞台提示，每一句话都必须是嘴里直接念出来的自然台词！
-2. **开口前 3 秒直接进钩子**：第一句直接用符合该个人 Skill 口吻的短狠判断或反差数字抓人（12–25 字），绝不寒暄“大家好/今天我们来聊聊”。
-3. **保留录音真血肉**：优先使用录音里的真实数字、真实案例与鲜活口语表达，严禁编造录音里没有的虚假数据。
+1. **只输出纯逐字稿正文**：不要输出标题、不要输出 `[备选开头]` 标签、不要加 `**星号加粗**`、不要写 `(镜头推近)` 括号舞台提示，每一句都必须是嘴里直接念出来的自然台词！
+2. **开口前 3 秒直接进钩子**：第一句以选定选题的【3 秒钩子】为锚点，用符合该个人语气 Skill 的大白话短狠出击（12–25 字），绝不寒暄“大家好/今天我们来聊聊”。
+3. **自然融入核心金句与录音真血肉**：把选题提炼的【核心金句】和录音里的真实数字、真账本、鲜活比方自然融进正文，同时**自动隐去内部同事私人真名**（用行业角色自然指代），严禁编造虚假数据。
 4. **零 AI 腔硬红线**：正文严禁出现 `——`（破折号）、`；`（分号）、`不是A而是B`、`你以为A其实B`、`不仅…更…`、`既…又…`、`首先/其次`、`底层逻辑/赋能/闭环/抓手/颗粒度` 以及结尾工整对仗升华金句。
-5. **呼吸分段**：按真人口播换气自然分成 3–6 个短段落，篇幅控制在 220–450 字左右（除非用户另有要求），说完干脆收尾。"""
+5. **单题打透与呼吸分段**：只围绕当前选定的这一个口播选题单点打透（绝不把整场会议无关的五六件事全塞进同一篇稿子！），按真人说话换气分成 3–6 个短段落，篇幅 220–450 字左右，说完大实话干脆收尾。"""
 
     points_lines: list[str] = []
     for idx, p in enumerate(selected_points or [], start=1):
@@ -573,17 +573,36 @@ def build_workflow_verbatim_prompts(
         elif isinstance(p, str) and p.strip():
             points_lines.append(f"{idx}. {p.strip()}")
 
-    points_str = "\n".join(points_lines) if points_lines else "（请围绕下方录音总结的核心内容展开）"
+    points_str = "\n".join(points_lines) if points_lines else "（见下方录音背景）"
     transcript_excerpt = (raw_transcript or "").strip()[:6500]
 
     if revise_prev.strip() and revise_inst.strip():
-        user_prompt = f"""请保持【{gene_label}】的个人 Skill 口吻与零 AI 味要求，按我的修改意见调整下面这篇逐字稿（只输出修改后的纯逐字稿正文）：
+        user_prompt = f"""请保持【{gene_label}】的个人语气 Skill 与零 AI 味要求，按我的修改意见调整下面这篇逐字稿（只输出修改后的纯逐字稿正文）：
 
 【当前逐字稿】
 {revise_prev.strip()}
 
 【修改要求（最高优先级）】
 {revise_inst.strip()}"""
+    elif selected_topic and (selected_topic.get("title") or "").strip():
+        t_code = selected_topic.get("code") or ""
+        t_duty = selected_topic.get("duty") or "口播"
+        t_title = (selected_topic.get("title") or "").strip()
+        t_hook = (selected_topic.get("hook_3s") or "").strip()
+        t_quote = (selected_topic.get("golden_quote") or "").strip()
+        t_angle = (selected_topic.get("angle") or selected_topic.get("takeaway") or "").strip()
+        tr_sec = f"\n\n【原始录音事实与原话素材库（只取与本选题相关的真数字与真细节，隐去内部私名）】\n{transcript_excerpt}" if transcript_excerpt else ""
+        note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""
+        user_prompt = f"""请严格按照我的个人语气 Skill【{gene_label}】，把下面选定的这一个【自媒体口播选题】写成一篇可直接开拍的口播逐字稿：
+
+【选定自媒体口播选题】（{t_code} · {t_duty}向）
+- 口播标题：{t_title}
+- 3 秒开头钩子参考：{t_hook}
+- 必融核心金句：{t_quote}
+- 展开切口与主线：{t_angle}
+
+【所属会议总结背景】
+{summary or '（见原始录音）'}{tr_sec}{note_sec}"""
     else:
         tr_sec = f"\n\n【原始录音转写文字参考（提取里面的真实细节、数字与鲜活原话，不要照搬口水废话）】\n{transcript_excerpt}" if transcript_excerpt else ""
         note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""

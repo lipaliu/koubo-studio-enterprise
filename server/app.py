@@ -29,7 +29,9 @@ if __package__ in (None, ""):
 from server.ai_linter import lint_script
 from server.asr_engine import (
     auto_rename_recording_title,
+    format_dated_recording_title,
     ingest_recording_pipeline,
+    mine_self_media_topics_for_recording,
     rebuild_daily_digest,
     summarize_and_extract_keypoints,
     transcribe_audio_smart,
@@ -123,6 +125,9 @@ def serialize_topic_row(row: Any) -> dict[str, Any]:
         d["quotes"] = json.loads(d.get("quotes_json") or "[]")
     except Exception:
         d["quotes"] = []
+    first_q = d["quotes"][0] if d["quotes"] else ""
+    d["golden_quote"] = first_q.get("text", "") if isinstance(first_q, dict) else str(first_q or "")
+    d["angle"] = d.get("takeaway") or ""
     return d
 
 
@@ -313,8 +318,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         (ws, rid),
                     ).fetchall()
                     drafts_list = [serialize_draft_row(dr) for dr in drows]
+                    trows = conn.execute(
+                        "SELECT * FROM topics WHERE workspace_id = ? AND recording_id = ? ORDER BY id ASC",
+                        (ws, rid),
+                    ).fetchall()
+                    topics_list = [serialize_topic_row(tr) for tr in trows]
                     rec_obj["draft_count"] = len(drafts_list)
-                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_obj, "drafts": drafts_list})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "recording": rec_obj, "topics": topics_list, "drafts": drafts_list},
+                )
                 return
 
             m_wb_aud = re.match(r"^/api/workbench/recordings/(\d+)/audio$", path)
@@ -576,7 +589,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
                     txt, dur_label, engine_used = transcribe_audio_smart(saved_path)
                     char_cnt = len(re.sub(r"\s+", "", txt))
-                    temp_title = Path(orig_name).stem or f"{date_str} 录音"
+                    temp_title = format_dated_recording_title(Path(orig_name).stem or "录音", date_str)
 
                     with get_conn() as conn:
                         cur = conn.execute(
@@ -663,15 +676,104 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     duration_label=ex["duration_label"],
                     asr_engine_used=ex["asr_engine_used"] or "auto",
                 )
+                auto_mine = bool(body.get("autoMineTopics", True))
+                topics_list: list[dict[str, Any]] = []
+                if auto_mine:
+                    try:
+                        mine_self_media_topics_for_recording(ws, rid, replace_existing=True)
+                    except Exception:
+                        traceback.print_exc()
                 with get_conn() as conn:
                     upd = conn.execute("SELECT * FROM recordings WHERE id = ?", (rid,)).fetchone()
                     cnt = conn.execute(
                         "SELECT COUNT(*) AS c FROM drafts WHERE workspace_id = ? AND recording_id = ?",
                         (ws, rid),
                     ).fetchone()["c"]
+                    trows = conn.execute(
+                        "SELECT * FROM topics WHERE workspace_id = ? AND recording_id = ? ORDER BY id ASC",
+                        (ws, rid),
+                    ).fetchall()
+                    topics_list = [serialize_topic_row(t) for t in trows]
                 rec_d = serialize_workbench_recording(upd)
                 rec_d["draft_count"] = cnt
-                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_d})
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_d, "topics": topics_list})
+                return
+
+            m_rec_mine = re.match(r"^/api/workbench/recordings/(\d+)/mine-topics$", path)
+            if m_rec_mine:
+                rid = int(m_rec_mine.group(1))
+                body = self._read_json()
+                focus_kps = body.get("focusKeypoints") if isinstance(body.get("focusKeypoints"), list) else None
+                replace_ex = bool(body.get("replaceExisting", True))
+                mine_self_media_topics_for_recording(
+                    workspace_id=ws,
+                    recording_id=rid,
+                    focus_keypoints=focus_kps,
+                    replace_existing=replace_ex,
+                )
+                with get_conn() as conn:
+                    trows = conn.execute(
+                        "SELECT * FROM topics WHERE workspace_id = ? AND recording_id = ? ORDER BY id ASC",
+                        (ws, rid),
+                    ).fetchall()
+                self._send_json(HTTPStatus.OK, {"ok": True, "topics": [serialize_topic_row(t) for t in trows]})
+                return
+
+            m_rec_ctop = re.match(r"^/api/workbench/recordings/(\d+)/custom-topic$", path)
+            if m_rec_ctop:
+                rid = int(m_rec_ctop.group(1))
+                body = self._read_json()
+                t_title = (body.get("title") or "").strip()
+                if not t_title:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请输入选题标题"})
+                    return
+                with get_conn() as conn:
+                    ex = conn.execute(
+                        "SELECT date FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                    if not ex:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该录音"})
+                        return
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) AS c FROM topics WHERE workspace_id = ? AND recording_id = ?",
+                        (ws, rid),
+                    ).fetchone()["c"]
+                    code = f"选题 {int(cnt) + 1:02d}"
+                    gq = (body.get("golden_quote") or "").strip()
+                    conn.execute(
+                        """
+                        INSERT INTO topics(
+                            workspace_id, recording_id, date, code, duty, priority, formula,
+                            title, hook_3s, who_resonates, takeaway, identity_anchor,
+                            quotes_json, source_anchor, format_rec, desensitize_note, status, created_at
+                        ) VALUES(?, ?, ?, ?, '口播', 'S', '', ?, ?, '', ?, '', ?, '', '45-60秒', '', 'candidate', ?)
+                        """,
+                        (
+                            ws,
+                            rid,
+                            ex["date"],
+                            code,
+                            t_title[:90],
+                            (body.get("hook_3s") or "").strip()[:90],
+                            (body.get("angle") or "").strip(),
+                            json.dumps([gq] if gq else [], ensure_ascii=False),
+                            now_str(),
+                        ),
+                    )
+                    trows = conn.execute(
+                        "SELECT * FROM topics WHERE workspace_id = ? AND recording_id = ? ORDER BY id ASC",
+                        (ws, rid),
+                    ).fetchall()
+                self._send_json(HTTPStatus.OK, {"ok": True, "topics": [serialize_topic_row(t) for t in trows]})
+                return
+
+            m_top_del = re.match(r"^/api/workbench/topics/(\d+)/delete$", path)
+            if m_top_del:
+                tid = int(m_top_del.group(1))
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM topics WHERE id = ? AND workspace_id = ?", (tid, ws))
+                self._send_json(HTTPStatus.OK, {"ok": True, "deletedId": tid})
                 return
 
             m_rec_ren = re.match(r"^/api/workbench/recordings/(\d+)/auto-rename$", path)
@@ -685,7 +787,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if not ex:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条录音"})
                     return
-                new_title = auto_rename_recording_title(ex["raw_transcript"], ex["summary"])
+                core_title = auto_rename_recording_title(ex["raw_transcript"], ex["summary"])
+                new_title = format_dated_recording_title(core_title, ex["date"])
                 with get_conn() as conn:
                     conn.execute(
                         "UPDATE recordings SET title = ? WHERE id = ? AND workspace_id = ?",
@@ -707,8 +810,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     if not ex:
                         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条录音"})
                         return
-                    new_title = (body.get("title") if "title" in body else ex["title"]).strip() or ex["title"]
                     new_date = (body.get("date") if "date" in body else ex["date"]).strip() or ex["date"]
+                    raw_title = (body.get("title") if "title" in body else ex["title"]).strip() or ex["title"]
+                    new_title = format_dated_recording_title(raw_title, new_date)
                     new_tr = (body.get("raw_transcript") if "raw_transcript" in body else ex["raw_transcript"]).strip()
                     new_sum = (body.get("summary") if "summary" in body else ex["summary"]).strip()
                     if "keypoints" in body and isinstance(body["keypoints"], list):
@@ -1492,12 +1596,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _handle_stream_workflow_draft(self, ws: str, body: dict[str, Any]) -> None:
         recording_id_raw = body.get("recordingId")
         recording_id = int(recording_id_raw) if str(recording_id_raw or "").isdigit() else None
+        topic_id_raw = body.get("topicId")
+        topic_id = int(topic_id_raw) if str(topic_id_raw or "").isdigit() else None
         target_draft_id_raw = body.get("targetDraftId")
         target_draft_id = int(target_draft_id_raw) if str(target_draft_id_raw or "").isdigit() else None
 
+        selected_topic: dict[str, Any] | None = None
+        if topic_id:
+            with get_conn() as conn:
+                trow = conn.execute(
+                    "SELECT * FROM topics WHERE id = ? AND workspace_id = ?",
+                    (topic_id, ws),
+                ).fetchone()
+                if trow:
+                    selected_topic = serialize_topic_row(trow)
+
         gene_ids = body.get("geneIds") or []
         inline_skill_text = (body.get("inlineSkillText") or "").strip()
-        title = (body.get("title") or "口播逐字稿").strip()
+        title = (selected_topic["title"] if selected_topic else (body.get("title") or "口播逐字稿")).strip()
         summary = (body.get("summary") or "").strip()
         selected_points = body.get("selectedPoints") if isinstance(body.get("selectedPoints"), list) else []
         raw_transcript = (body.get("transcript") or "").strip()
@@ -1516,6 +1632,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             title=title,
             summary=summary,
             selected_points=selected_points,
+            selected_topic=selected_topic,
             raw_transcript=raw_transcript,
             user_note=user_note,
             revise_prev=revise_prev,
@@ -1624,12 +1741,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         char_count, est_seconds, lint_hard_json, lint_warn_json,
                         auto_refined, refine_log, broll_pack_md, user_note,
                         revise_instruction, model_used, elapsed_ms, created_at
-                    ) VALUES(?, ?, NULL, ?, '逐字稿', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
                     """,
                     (
                         ws,
                         recording_id,
+                        topic_id,
                         date_str,
+                        (selected_topic.get("duty") if selected_topic else "逐字稿") or "逐字稿",
                         title,
                         version,
                         gene_label,

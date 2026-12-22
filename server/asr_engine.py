@@ -39,6 +39,18 @@ def format_mmss(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def format_dated_recording_title(title: str, date_str: str = "") -> str:
+    """统一前置 `YYYYMMDD - ` 日期前缀（如 `20261222 - 方舟IP直播操盘与音乐厂牌规划`），并自动去重已有日期头。"""
+    from datetime import datetime
+
+    core = re.sub(r"^\s*(?:20\d{2}[-/.]?\d{2}[-/.]?\d{2})\s*[-_—·｜|]?\s*", "", (title or "").strip()).strip()
+    compact_date = re.sub(r"\D+", "", (date_str or "").strip())[:8]
+    if len(compact_date) != 8:
+        compact_date = datetime.now().strftime("%Y%m%d")
+    core = core or "录音归档"
+    return f"{compact_date} - {core}"[:96]
+
+
 def parse_srt_to_timestamped_text(srt_text: str) -> str:
     blocks = re.split(r"\n\s*\n", srt_text.strip())
     lines_out: list[str] = []
@@ -570,8 +582,9 @@ def summarize_and_extract_keypoints(
     if not isinstance(parsed, dict):
         raise RuntimeError("未能解析总结与要点结果，请重试")
 
-    auto_title = (parsed.get("title") or title or clean_orig or f"{final_date} 录音").strip()[:80]
-    final_title = (title.strip()[:80] if (keep_manual_title and title.strip()) else auto_title)
+    auto_title = (parsed.get("title") or title or clean_orig or "录音归档").strip()[:80]
+    raw_chosen = title.strip()[:80] if (keep_manual_title and title.strip()) else auto_title
+    final_title = format_dated_recording_title(raw_chosen, final_date)
     summary = (parsed.get("summary") or "").strip()
     raw_kps = parsed.get("keypoints") if isinstance(parsed.get("keypoints"), list) else []
     keypoints: list[dict[str, str]] = []
@@ -671,3 +684,136 @@ def auto_rename_recording_title(raw_transcript: str, summary: str = "", cfg: dic
     resp, _, _ = call_llm(cfg, system_prompt=sys_p, user_prompt=basis, temperature=0.35, timeout=45)
     clean = re.sub(r"[\r\n\"'“”《》【】#]+", "", (resp or "").strip()).strip()
     return clean[:60] or "未命名录音"
+
+
+def mine_self_media_topics_for_recording(
+    workspace_id: str,
+    recording_id: int,
+    focus_keypoints: list[Any] | None = None,
+    replace_existing: bool = True,
+    cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    从「会议总结与会议要点 + 录音原文」进一步转化为「可拍自媒体口播稿的选题池（标题 · 3秒钩子 · 金句 · 展开切口）」。
+    """
+    ws = sanitize_workspace_id(workspace_id)
+    cfg = cfg or get_model_settings()
+
+    with get_conn() as conn:
+        rec = conn.execute(
+            "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+            (int(recording_id), ws),
+        ).fetchone()
+    if not rec:
+        raise ValueError("未找到该条录音")
+
+    raw_tr = (rec["raw_transcript"] or "").strip()
+    summary = (rec["summary"] or "").strip()
+    date_str = rec["date"]
+    try:
+        all_kps = json.loads(rec["events_json"] or "[]")
+    except Exception:
+        all_kps = []
+
+    use_kps = focus_keypoints if (focus_keypoints and len(focus_keypoints) > 0) else all_kps
+    kp_lines: list[str] = []
+    for idx, k in enumerate(use_kps, start=1):
+        if isinstance(k, dict) and (k.get("title") or "").strip():
+            kp_lines.append(f"{idx}. {k['title'].strip()}" + (f" —— {(k.get('detail') or '').strip()}" if k.get("detail") else ""))
+        elif isinstance(k, str) and k.strip():
+            kp_lines.append(f"{idx}. {k.strip()}")
+
+    sampled_tr = _slice_transcript(raw_tr, max_chars=16000)
+
+    system_prompt = """你是顶尖短视频与自媒体口播选题策划官。
+用户已经对一场内部会议或日常录音完成了【会议要点总结】。但会议要点是内部纪要，不能直接照念发自媒体。
+你的任务是：把这些内部会议里的真实业务判断、踩坑账本、犀利原话，转化为 **4–6 个可以直接拍成自媒体爆款口播的选题（包含：标题、3秒开头钩子、核心金句、口播展开切口）**！
+
+严格遵守以下策划铁律：
+1. **自动对外脱敏（内部纪要 → 公域话题）**：隐去内部具体同事人名、未公开私人代号（转化为“合作操盘手 / 交了十五万定金的项目 / 三个工程师没配编导的技术团队 / 单月两亿流水的头部机构”等陌生观众秒懂的行业真实身份），完整保留真实数字、利益账本和业务冲突！
+2. **每个口播选题必须给出 5 个精准字段**：
+   - `duty`：只能填 `"流量"`（破圈认知/行业内幕）、`"人设"`（一线操盘真事/当场拍板决断）或 `"变现"`（商业模式算账/专业壁垒拆解）之一；
+   - `title`：**自媒体口播标题**（14–26 字，锋利直白、有反差感或真账本悬念，让人一眼想点开）；
+   - `hook_3s`：**3 秒黄金开头钩子**（12–25 字！主题前置、一拳打停陌生人手指的口播第一句话！严禁超过 30 字的说明书长句，严禁“大家好/今天聊聊/前两天开会”）；
+   - `golden_quote`：**核心金句**（14–36 字，从录音真话里提炼淬火的一句最扎心、最接地气的商业大实话金句，严禁AI排比对仗腔）；
+   - `angle`：**口播展开主线**（40–85 字，写清这条视频拿录音里哪件真事/哪笔数字怎么讲透，观众听完拿走什么核心判断）。
+
+请严格输出单个 JSON 对象（不要任何额外文字）：
+{
+  "topics": [
+    {
+      "duty": "变现",
+      "title": "口播选题标题（14-26字）",
+      "hook_3s": "12-25字短狠3秒开口第一句！",
+      "golden_quote": "提炼自录音的一句扎心商业真话金句",
+      "angle": "拿录音里哪件真事和具体数字展开、讲透什么核心结论"
+    }
+  ]
+}"""
+
+    kp_block = "\n".join(kp_lines) or summary
+    user_prompt = f"""【会议整体总结】
+{summary}
+
+【重点转化的会议要点】
+{kp_block}
+
+【原始录音文字参考（提取里面的真数字、真比喻与原话细节）】
+{sampled_tr}"""
+
+    raw_resp, _, _ = call_llm(cfg, system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.45, timeout=150)
+    parsed = extract_json_block(raw_resp)
+    raw_topics = parsed.get("topics") if isinstance(parsed, dict) and isinstance(parsed.get("topics"), list) else []
+    if not raw_topics:
+        raise RuntimeError("未能提炼出口播选题，请重试")
+
+    out_topics: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        if replace_existing:
+            conn.execute("DELETE FROM topics WHERE workspace_id = ? AND recording_id = ?", (ws, int(recording_id)))
+            next_idx = 1
+        else:
+            cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM topics WHERE workspace_id = ? AND recording_id = ?",
+                (ws, int(recording_id)),
+            ).fetchone()["c"]
+            next_idx = int(cnt or 0) + 1
+
+        for item in raw_topics:
+            if not isinstance(item, dict) or not (item.get("title") or "").strip():
+                continue
+            duty_raw = (item.get("duty") or "流量").strip()
+            duty = "变现" if "变现" in duty_raw else ("人设" if "人设" in duty_raw else "流量")
+            code = f"选题 {next_idx:02d}"
+            next_idx += 1
+            g_quote = (item.get("golden_quote") or "").strip()
+            quotes_payload = [g_quote] if g_quote else []
+
+            cur = conn.execute(
+                """
+                INSERT INTO topics(
+                    workspace_id, recording_id, date, code, duty, priority, formula,
+                    title, hook_3s, who_resonates, takeaway, identity_anchor,
+                    quotes_json, source_anchor, format_rec, desensitize_note, status, created_at
+                ) VALUES(?, ?, ?, ?, ?, 'S', '', ?, ?, '', ?, '', ?, '', '45-60秒', '', 'candidate', ?)
+                """,
+                (
+                    ws,
+                    int(recording_id),
+                    date_str,
+                    code,
+                    duty,
+                    (item.get("title") or "").strip()[:90],
+                    (item.get("hook_3s") or "").strip()[:90],
+                    (item.get("angle") or item.get("takeaway") or "").strip(),
+                    json.dumps(quotes_payload, ensure_ascii=False),
+                    now_str(),
+                ),
+            )
+            trow = conn.execute("SELECT * FROM topics WHERE id = ?", (cur.lastrowid,)).fetchone()
+            td = dict(trow)
+            td["golden_quote"] = g_quote
+            td["angle"] = td.get("takeaway") or ""
+            out_topics.append(td)
+
+    return out_topics
