@@ -518,6 +518,40 @@ def generate_broll_pack(
     return md_text.strip()
 
 
+LENGTH_MODE_SPECS: dict[str, dict[str, Any]] = {
+    "short_300_500": {
+        "label": "300-500字",
+        "transcript_limit": 6500,
+        "rule": (
+            "**单题打透与短口播篇幅（严格控制在 300–500 字，黄金区间 340–480 字，约 60–95 秒）**："
+            "只围绕当前选定的这一个口播选题一拳砸穿（绝不把整场会议无关的五六件事全塞进来！），"
+            "按真人说话换气分成 3–5 个短段落，绝不拖泥带水写成千字长文，说完大实话干脆收尾。"
+        ),
+    },
+    "long_1000_plus": {
+        "label": "1000字以上",
+        "transcript_limit": 14500,
+        "rule": (
+            "**深度长口播篇幅（严格写足 1000 字以上，黄金区间 1080–1550 字，约 3.5–5 分钟深度长视频逐字稿）**："
+            "围绕当前选定选题层层剥洋葱往深里拆透——前 3 秒依然短狠钩子直入（绝不因长稿就慢热寒暄！），"
+            "中段充分调动原始录音里的多层真实案例、正反成本回本账本、踩坑前后细节对比、现场拍板冲突与可落地的实操打法（至少展开 3 层扎实递进的干货血肉）；"
+            "全程死守 5–15 字真人口语短碎句呼吸感（严禁因为写 1000 字以上就退化成书面报告或车轱辘注水套话！），"
+            "按自然说话换气分成 8–14 个段落，干脆有力收口。"
+        ),
+    },
+}
+
+
+def normalize_length_mode(mode: str | None) -> str:
+    m = (mode or "").strip()
+    return "long_1000_plus" if m == "long_1000_plus" else "short_300_500"
+
+
+def get_length_mode_label(mode: str | None) -> str:
+    norm = normalize_length_mode(mode)
+    return str(LENGTH_MODE_SPECS[norm]["label"])
+
+
 def build_workflow_verbatim_prompts(
     active_base_skills: list[dict[str, Any]],
     implanted_genes: list[dict[str, Any]],
@@ -527,6 +561,7 @@ def build_workflow_verbatim_prompts(
     selected_points: list[Any] | None = None,
     selected_topic: dict[str, Any] | None = None,
     raw_transcript: str = "",
+    length_mode: str = "short_300_500",
     user_note: str = "",
     revise_prev: str = "",
     revise_inst: str = "",
@@ -545,8 +580,14 @@ def build_workflow_verbatim_prompts(
         gene_label = "自定义内置 Skill" if not implanted_genes else f"{gene_label} + 补充规则"
         gene_block += f"\n\n### 用户额外内置的个人 Skill 规则（高优先级遵循）：\n{inline_skill_text.strip()}"
 
+    norm_len = normalize_length_mode(length_mode)
+    len_spec = LENGTH_MODE_SPECS[norm_len]
+    len_label = str(len_spec["label"])
+    len_rule = str(len_spec["rule"])
+    tr_limit = int(len_spec["transcript_limit"])
+
     system_prompt = f"""你是专业的自媒体口播逐字稿撰稿引擎。
-你的任务是：围绕用户选定的【自媒体口播选题（标题、3 秒钩子、核心金句、展开切口）】，结合原始录音里的真实案例与数字细节，严格按照用户内置的【个人语气 Skill】口吻与句长节奏，写成一篇**直接可以对外开录发布的成片口播逐字稿**。
+你的任务是：围绕用户选定的【自媒体口播选题（标题、3 秒钩子、核心金句、展开切口）】，结合原始录音里的真实案例与数字细节，严格按照用户内置的【个人语气 Skill】口吻与句长节奏，写成一篇**直接可以对外开录发布的成片口播逐字稿（目标篇幅档位：{len_label}）**。
 
 {chr(10).join(base_blocks)}
 
@@ -561,7 +602,7 @@ def build_workflow_verbatim_prompts(
 2. **开口前 3 秒直接进钩子**：第一句以选定选题的【3 秒钩子】为锚点，用符合该个人语气 Skill 的大白话短狠出击（12–25 字），绝不寒暄“大家好/今天我们来聊聊”。
 3. **自然融入核心金句与录音真血肉**：把选题提炼的【核心金句】和录音里的真实数字、真账本、鲜活比方自然融进正文，同时**自动隐去内部同事私人真名**（用行业角色自然指代），严禁编造虚假数据。
 4. **零 AI 腔硬红线**：正文严禁出现 `——`（破折号）、`；`（分号）、`不是A而是B`、`你以为A其实B`、`不仅…更…`、`既…又…`、`首先/其次`、`底层逻辑/赋能/闭环/抓手/颗粒度` 以及结尾工整对仗升华金句。
-5. **单题打透与呼吸分段**：只围绕当前选定的这一个口播选题单点打透（绝不把整场会议无关的五六件事全塞进同一篇稿子！），按真人说话换气分成 3–6 个短段落，篇幅 220–450 字左右，说完大实话干脆收尾。"""
+5. {len_rule}"""
 
     points_lines: list[str] = []
     for idx, p in enumerate(selected_points or [], start=1):
@@ -574,10 +615,10 @@ def build_workflow_verbatim_prompts(
             points_lines.append(f"{idx}. {p.strip()}")
 
     points_str = "\n".join(points_lines) if points_lines else "（见下方录音背景）"
-    transcript_excerpt = (raw_transcript or "").strip()[:6500]
+    transcript_excerpt = (raw_transcript or "").strip()[:tr_limit]
 
     if revise_prev.strip() and revise_inst.strip():
-        user_prompt = f"""请保持【{gene_label}】的个人语气 Skill 与零 AI 味要求，按我的修改意见调整下面这篇逐字稿（只输出修改后的纯逐字稿正文）：
+        user_prompt = f"""请保持【{gene_label}】的个人语气 Skill、目标篇幅档位【{len_label}】与零 AI 味要求，按我的修改意见调整下面这篇逐字稿（只输出修改后的纯逐字稿正文）：
 
 【当前逐字稿】
 {revise_prev.strip()}
@@ -593,8 +634,9 @@ def build_workflow_verbatim_prompts(
         t_angle = (selected_topic.get("angle") or selected_topic.get("takeaway") or "").strip()
         tr_sec = f"\n\n【原始录音事实与原话素材库（只取与本选题相关的真数字与真细节，隐去内部私名）】\n{transcript_excerpt}" if transcript_excerpt else ""
         note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""
-        user_prompt = f"""请严格按照我的个人语气 Skill【{gene_label}】，把下面选定的这一个【自媒体口播选题】写成一篇可直接开拍的口播逐字稿：
+        user_prompt = f"""请严格按照我的个人语气 Skill【{gene_label}】，按【{len_label}】篇幅规格，把下面选定的这一个【自媒体口播选题】写成一篇可直接开拍的口播逐字稿：
 
+【目标字数规格】{len_label}（务必严格满足字数档位要求！）
 【选定自媒体口播选题】（{t_code} · {t_duty}向）
 - 口播标题：{t_title}
 - 3 秒开头钩子参考：{t_hook}
@@ -606,8 +648,9 @@ def build_workflow_verbatim_prompts(
     else:
         tr_sec = f"\n\n【原始录音转写文字参考（提取里面的真实细节、数字与鲜活原话，不要照搬口水废话）】\n{transcript_excerpt}" if transcript_excerpt else ""
         note_sec = f"\n\n【本次补充要求】\n{user_note.strip()}" if user_note.strip() else ""
-        user_prompt = f"""请严格按照我的个人 Skill【{gene_label}】，把下面提炼出的录音要点写成一篇可直接开录的口播逐字稿：
+        user_prompt = f"""请严格按照我的个人 Skill【{gene_label}】，按【{len_label}】篇幅规格，把下面提炼出的录音要点写成一篇可直接开录的口播逐字稿：
 
+【目标字数规格】{len_label}
 【主题】{title or '录音要点成稿'}
 【录音整体总结】
 {summary or '（见下方要点与原稿）'}

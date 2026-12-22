@@ -6,12 +6,21 @@
     return `koubo_def_skill_v6_${encodeURIComponent((userName || "").trim().toLowerCase())}`;
   }
 
+  function getGenPrefStorageKey(userName) {
+    return `koubo_gen_prefs_v1_${encodeURIComponent((userName || "").trim().toLowerCase())}`;
+  }
+
   const state = {
     token: (localStorage.getItem(TOKEN_KEY) || "").trim(),
     authMode: "login",
     userName: "",
 
     engineStatus: {},
+    generationEngines: [],
+    selectedEngineIds: [],
+    lengthMode: "short_300_500",
+    cfgDraftEngines: [],
+
     toneSkills: [],
     defaultSkillId: null,
     activeGenSkillId: null,
@@ -151,16 +160,115 @@
   function applyWorkbenchPayload(data) {
     state.userName = data.userName || "";
     state.engineStatus = data.engineStatus || {};
+    state.generationEngines = Array.isArray(data.generationEngines) && data.generationEngines.length
+      ? data.generationEngines
+      : [
+          { id: "claude", label: "Claude", model: state.engineStatus.model || "claude-sonnet-4-6", defaultChecked: true },
+          { id: "doubao_seed_2_1", label: "Doubao Seed 2.1", model: "doubao-seed-2.1", defaultChecked: false },
+          { id: "gemini_4", label: "Gemini 4", model: "gemini-4", defaultChecked: false },
+        ];
     state.toneSkills = data.toneSkills || [];
     state.recordings = data.recordings || [];
     state.currentRec = null;
     state.recDrafts = [];
     state.keypoints = [];
 
+    restoreGenPreferences();
     syncDefaultSkillSelection();
     renderProfileFooter();
     renderSidebarDateList();
     renderToneSkillsBar();
+    renderLengthAndEngineSelectors();
+  }
+
+  function restoreGenPreferences() {
+    try {
+      const raw = localStorage.getItem(getGenPrefStorageKey(state.userName));
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed.lengthMode === "long_1000_plus" || parsed.lengthMode === "short_300_500") {
+        state.lengthMode = parsed.lengthMode;
+      } else {
+        state.lengthMode = "short_300_500";
+      }
+      const validIds = new Set(state.generationEngines.map((e) => e.id));
+      const savedEngines = Array.isArray(parsed.selectedEngineIds)
+        ? parsed.selectedEngineIds.filter((id) => validIds.has(id))
+        : [];
+      if (savedEngines.length) {
+        state.selectedEngineIds = savedEngines;
+      } else {
+        const defIds = state.generationEngines.filter((e) => e.defaultChecked).map((e) => e.id);
+        state.selectedEngineIds = defIds.length ? defIds : (state.generationEngines[0] ? [state.generationEngines[0].id] : []);
+      }
+    } catch (_) {
+      state.lengthMode = "short_300_500";
+      state.selectedEngineIds = state.generationEngines[0] ? [state.generationEngines[0].id] : [];
+    }
+  }
+
+  function saveGenPreferences() {
+    try {
+      localStorage.setItem(
+        getGenPrefStorageKey(state.userName),
+        JSON.stringify({
+          lengthMode: state.lengthMode,
+          selectedEngineIds: state.selectedEngineIds,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function updateGenerateButtonLabel() {
+    const btnSpan = $("#btnGenerateNewDraft span");
+    if (!btnSpan) return;
+    const cnt = state.selectedEngineIds.length;
+    btnSpan.textContent =
+      cnt > 1 ? `结合选题与 Skill 并行生成（${cnt} 引擎对比）` : "结合选题与 Skill 生成逐字稿";
+  }
+
+  function renderLengthAndEngineSelectors() {
+    $$("#lengthModeBar .seg-pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.len === state.lengthMode);
+    });
+
+    const bar = $("#engineMultiSelectBar");
+    if (bar) {
+      bar.innerHTML = state.generationEngines
+        .map((eng) => {
+          const checked = state.selectedEngineIds.includes(eng.id);
+          return `
+            <button type="button" class="engine-check-pill ${checked ? "checked" : ""}" data-eng-id="${esc(eng.id)}" title="模型 ID: ${esc(eng.model)}">
+              <span class="engine-check-box" aria-hidden="true">
+                ${
+                  checked
+                    ? `<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.2l2.5 2.5 5.1-5.3"/></svg>`
+                    : ""
+                }
+              </span>
+              <span>${esc(eng.label)}</span>
+            </button>`;
+        })
+        .join("");
+
+      bar.querySelectorAll("[data-eng-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const eid = btn.dataset.engId;
+          const idx = state.selectedEngineIds.indexOf(eid);
+          if (idx !== -1) {
+            if (state.selectedEngineIds.length === 1) {
+              toast("请至少保留勾选 1 个生成引擎");
+              return;
+            }
+            state.selectedEngineIds.splice(idx, 1);
+          } else {
+            state.selectedEngineIds.push(eid);
+          }
+          saveGenPreferences();
+          renderLengthAndEngineSelectors();
+        });
+      });
+    }
+    updateGenerateButtonLabel();
   }
 
   async function handleAuthSubmit(e) {
@@ -1020,10 +1128,14 @@
       .map((d) => {
         const isAct = d.id === state.activeDraftId;
         const linkedTp = d.topic_id ? state.smTopics.find((t) => t.id === d.topic_id) : null;
-        const tpPrefix = linkedTp ? `${linkedTp.code || "选题"} · ` : "";
+        const parts = [];
+        if (linkedTp) parts.push(linkedTp.code || "选题");
+        parts.push(d.gene_label || "默认成稿");
+        if (d.length_label) parts.push(d.length_label);
+        if (d.engine_label) parts.push(d.engine_label);
         return `
           <button type="button" class="draft-tab-btn ${isAct ? "active" : ""}" data-did="${d.id}">
-            <span>${esc(tpPrefix + (d.gene_label || "默认成稿"))}</span>
+            <span>${esc(parts.join(" · "))}</span>
             <span class="draft-tab-sub">${d.char_count || countChars(d.body_text)} 字</span>
           </button>`;
       })
@@ -1038,7 +1150,8 @@
 
     if (active && !state.isStreaming) {
       $("#draftEditorBody").value = active.body_text || "";
-      $("#activeDraftSkillPill").textContent = active.gene_label || "";
+      const pillParts = [active.gene_label, active.length_label, active.engine_label].filter(Boolean);
+      $("#activeDraftSkillPill").textContent = pillParts.join(" · ");
       updateDraftStatsDisplay();
     }
   }
@@ -1073,21 +1186,45 @@
       ? state.smTopics.find((t) => t.id === curDraft.topic_id)
       : getSelectedTopic();
 
+    const targetLengthMode = isRevise && curDraft?.length_mode ? curDraft.length_mode : state.lengthMode;
+    const targetLengthLabel = targetLengthMode === "long_1000_plus" ? "1000字以上" : "300-500字";
+
+    let enginesToRun = [];
+    if (isRevise && curDraft) {
+      const matchedEng = state.generationEngines.find((e) => e.label === curDraft.engine_label);
+      enginesToRun = [matchedEng || state.generationEngines.find((e) => state.selectedEngineIds.includes(e.id)) || state.generationEngines[0]].filter(Boolean);
+    } else {
+      enginesToRun = state.generationEngines.filter((e) => state.selectedEngineIds.includes(e.id));
+      if (!enginesToRun.length && state.generationEngines[0]) {
+        enginesToRun = [state.generationEngines[0]];
+      }
+    }
+
     state.isStreaming = true;
-    renderDraftsPanel(); // 立即展开成稿面并进入流式生成态
+    renderDraftsPanel();
     $("#btnGenerateNewDraft").disabled = true;
     $("#btnReviseCurrentDraft").disabled = true;
     $("#draftStreamBar").classList.remove("hidden");
 
     const chosenSk = state.toneSkills.find((g) => g.id === skillIdsToUse[0]);
-    $("#activeDraftSkillPill").textContent = chosenSk ? chosenSk.name : "";
-    $("#draftStreamText").textContent = chosenTp
-      ? `正在将「${chosenTp.code || "所选选题"}」按「${chosenSk?.name || "基础规范"}」生成逐字稿…`
-      : `正在按「${chosenSk?.name || "基础规范"}」生成逐字稿…`;
+    const engineNamesStr = enginesToRun.map((e) => e.label).join(" + ");
+    $("#activeDraftSkillPill").textContent = [chosenSk?.name, targetLengthLabel, engineNamesStr].filter(Boolean).join(" · ");
+    $("#draftStreamText").textContent = `正在启动 ${engineNamesStr}（${targetLengthLabel}）生成逐字稿…`;
     if (!isRevise) $("#draftEditorBody").value = "";
     $("#draftSectionBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
-    try {
+    let livePreviewEngineId = enginesToRun[0]?.id || "";
+    const progressMap = {};
+    enginesToRun.forEach((e) => {
+      progressMap[e.id] = `${e.label}: 连接中…`;
+    });
+
+    const refreshMultiStatus = () => {
+      if (enginesToRun.length === 1) return;
+      $("#draftStreamText").textContent = "多引擎并行生成中 — " + enginesToRun.map((e) => progressMap[e.id]).join(" ｜ ");
+    };
+
+    const runSingleEngineStream = async (eng) => {
       const resp = await fetch("/api/workflow/generate-stream", {
         method: "POST",
         headers: {
@@ -1099,6 +1236,8 @@
           topicId: chosenTp ? chosenTp.id : null,
           targetDraftId: isRevise && curDraft ? curDraft.id : null,
           geneIds: skillIdsToUse,
+          engineId: eng.id,
+          lengthMode: targetLengthMode,
           title: chosenTp?.title || state.currentRec.title || "逐字稿",
           summary: $("#recSummaryInput").value.trim(),
           selectedPoints: pointsToUse,
@@ -1115,7 +1254,7 @@
       }
       if (!resp.ok || !resp.body) {
         const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || `生成失败 (${resp.status})`);
+        throw new Error(err.error || `${eng.label} 生成失败 (${resp.status})`);
       }
 
       const reader = resp.body.getReader();
@@ -1141,29 +1280,54 @@
           const payload = JSON.parse(dataLine);
 
           if (ev === "stage") {
-            $("#draftStreamText").textContent = payload.message || "生成中…";
+            if (enginesToRun.length === 1) {
+              $("#draftStreamText").textContent = payload.message || "生成中…";
+            } else {
+              progressMap[eng.id] = `${eng.label}: ${payload.stage === "polishing" ? "口语润色中…" : "生成中…"}`;
+              refreshMultiStatus();
+            }
           } else if (ev === "delta") {
-            if (isRevise && streamed === "") $("#draftEditorBody").value = "";
             streamed += payload.text || "";
-            $("#draftEditorBody").value = streamed;
-            updateDraftStatsDisplay();
+            progressMap[eng.id] = `${eng.label}: ${countChars(streamed)} 字`;
+            refreshMultiStatus();
+            if (livePreviewEngineId === eng.id) {
+              $("#draftEditorBody").value = streamed;
+              updateDraftStatsDisplay();
+            }
           } else if (ev === "done") {
             const saved = payload.draft;
+            progressMap[eng.id] = `${eng.label}: ✓ 完成（${saved?.char_count || countChars(streamed)} 字）`;
+            refreshMultiStatus();
             if (saved) {
               const exIdx = state.recDrafts.findIndex((x) => x.id === saved.id);
               if (exIdx !== -1) state.recDrafts.splice(exIdx, 1, saved);
               else state.recDrafts.unshift(saved);
-              state.activeDraftId = saved.id;
+              if (!state.activeDraftId || livePreviewEngineId === eng.id || enginesToRun.length === 1) {
+                state.activeDraftId = saved.id;
+              }
               upsertSidebarRecordingMeta(state.currentRec, state.recDrafts.length);
             }
             if (isRevise) $("#reviseDraftInput").value = "";
+            return saved;
           } else if (ev === "error") {
-            throw new Error(payload.error || "生成中断");
+            progressMap[eng.id] = `${eng.label}: ✕ 失败`;
+            refreshMultiStatus();
+            if (livePreviewEngineId === eng.id) {
+              const fallbackEng = enginesToRun.find((x) => x.id !== eng.id && !String(progressMap[x.id]).includes("失败"));
+              if (fallbackEng) livePreviewEngineId = fallbackEng.id;
+            }
+            throw new Error(`【${eng.label}】${payload.error || "生成中断"}`);
           }
         }
       }
-    } catch (e) {
-      toast(e.message);
+    };
+
+    try {
+      const results = await Promise.allSettled(enginesToRun.map((eng) => runSingleEngineStream(eng)));
+      const failures = results.filter((r) => r.status === "rejected");
+      failures.forEach((f) => {
+        toast(f.reason?.message || "部分引擎生成未完成");
+      });
     } finally {
       state.isStreaming = false;
       $("#btnGenerateNewDraft").disabled = false;
@@ -1419,19 +1583,113 @@
       else startTpScroll();
     });
 
-    $("#btnOpenSettings").addEventListener("click", () => {
+    // 篇幅分段胶囊与引擎配置快捷入口
+    $$("#lengthModeBar .seg-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.lengthMode = btn.dataset.len === "long_1000_plus" ? "long_1000_plus" : "short_300_500";
+        saveGenPreferences();
+        renderLengthAndEngineSelectors();
+      });
+    });
+
+    const openSettingsModal = () => {
       $("#cfgBaseUrl").value = state.engineStatus.baseUrl || "";
       $("#cfgModel").value = state.engineStatus.model || "";
       $("#cfgAsrMode").value = state.engineStatus.asrMode || "auto";
       $("#cfgApiKey").value = "";
+      state.cfgDraftEngines = state.generationEngines.map((e) => ({
+        id: e.id,
+        label: e.label,
+        model: e.model,
+        baseUrl: e.baseUrl || "",
+        apiKey: "",
+        hasCustomKey: Boolean(e.hasCustomKey),
+        apiKeyMasked: e.apiKeyMasked || "",
+        defaultChecked: Boolean(e.defaultChecked),
+      }));
+      renderCfgEnginesModalList();
       $("#settingsModal").classList.remove("hidden");
+    };
+
+    function renderCfgEnginesModalList() {
+      const box = $("#cfgEnginesList");
+      if (!box) return;
+      box.innerHTML = state.cfgDraftEngines
+        .map(
+          (eng, idx) => `
+          <div class="cfg-engine-card" data-cidx="${idx}">
+            <div class="cfg-engine-row">
+              <input type="text" class="studio-input cfg-eng-label" value="${esc(eng.label)}" placeholder="引擎名称（如 Claude / Gemini 4）" aria-label="引擎名称" />
+              <input type="text" class="studio-input cfg-eng-model" value="${esc(eng.model)}" placeholder="Model ID（如 doubao-seed-2.1）" aria-label="模型ID" />
+              <button type="button" class="kp-remove cfg-eng-del" title="移除引擎">✕</button>
+            </div>
+            <div class="cfg-engine-row-sub">
+              <input type="text" class="studio-input cfg-eng-base" value="${esc(eng.baseUrl)}" placeholder="独立 Base URL（留空共用默认网关）" aria-label="独立Base URL" />
+              <input type="password" class="studio-input cfg-eng-key" value="" placeholder="${
+                eng.hasCustomKey ? `已配独立Key (${esc(eng.apiKeyMasked)})，留空不变` : "独立 API Key（留空共用默认）"
+              }" aria-label="独立API Key" />
+            </div>
+          </div>`
+        )
+        .join("");
+
+      box.querySelectorAll(".cfg-engine-card").forEach((card) => {
+        const idx = Number(card.dataset.cidx);
+        card.querySelector(".cfg-eng-label").addEventListener("input", (e) => {
+          state.cfgDraftEngines[idx].label = e.target.value;
+        });
+        card.querySelector(".cfg-eng-model").addEventListener("input", (e) => {
+          state.cfgDraftEngines[idx].model = e.target.value;
+        });
+        card.querySelector(".cfg-eng-base").addEventListener("input", (e) => {
+          state.cfgDraftEngines[idx].baseUrl = e.target.value;
+        });
+        card.querySelector(".cfg-eng-key").addEventListener("input", (e) => {
+          state.cfgDraftEngines[idx].apiKey = e.target.value;
+        });
+        card.querySelector(".cfg-eng-del").addEventListener("click", () => {
+          if (state.cfgDraftEngines.length <= 1) {
+            return toast("请至少保留 1 个生成引擎");
+          }
+          state.cfgDraftEngines.splice(idx, 1);
+          renderCfgEnginesModalList();
+        });
+      });
+    }
+
+    $("#btnOpenSettings").addEventListener("click", openSettingsModal);
+    $("#btnOpenEngineConfig").addEventListener("click", openSettingsModal);
+    $("#btnAddCfgEngine").addEventListener("click", () => {
+      state.cfgDraftEngines.push({
+        id: `eng_${Date.now()}`,
+        label: "",
+        model: "",
+        baseUrl: "",
+        apiKey: "",
+        hasCustomKey: false,
+        apiKeyMasked: "",
+        defaultChecked: false,
+      });
+      renderCfgEnginesModalList();
     });
+
     const closeSettings = () => $("#settingsModal").classList.add("hidden");
     $("#btnCloseSettings").addEventListener("click", closeSettings);
     $("#btnCancelSettings").addEventListener("click", closeSettings);
     $("#btnSaveSettings").addEventListener("click", async () => {
       try {
-        await api("/api/settings/model", {
+        const validEngines = state.cfgDraftEngines
+          .map((e) => ({
+            id: e.id,
+            label: (e.label || "").trim(),
+            model: (e.model || "").trim(),
+            baseUrl: (e.baseUrl || "").trim(),
+            apiKey: (e.apiKey || "").trim(),
+            defaultChecked: Boolean(e.defaultChecked),
+          }))
+          .filter((e) => e.label && e.model);
+
+        const res = await api("/api/settings/model", {
           method: "POST",
           json: {
             adminPasscode: $("#cfgAdminPass").value.trim(),
@@ -1439,13 +1697,24 @@
             model: $("#cfgModel").value.trim(),
             asrMode: $("#cfgAsrMode").value,
             apiKey: $("#cfgApiKey").value.trim(),
+            generationEngines: validEngines,
           },
         });
         state.engineStatus.baseUrl = $("#cfgBaseUrl").value.trim();
         state.engineStatus.model = $("#cfgModel").value.trim();
         state.engineStatus.asrMode = $("#cfgAsrMode").value;
+        if (Array.isArray(res.generationEngines) && res.generationEngines.length) {
+          state.generationEngines = res.generationEngines;
+          const validSet = new Set(state.generationEngines.map((e) => e.id));
+          state.selectedEngineIds = state.selectedEngineIds.filter((id) => validSet.has(id));
+          if (!state.selectedEngineIds.length && state.generationEngines[0]) {
+            state.selectedEngineIds = [state.generationEngines[0].id];
+          }
+          saveGenPreferences();
+          renderLengthAndEngineSelectors();
+        }
         closeSettings();
-        toast("已保存");
+        toast("模型与生成引擎设置已保存");
       } catch (e) {
         toast(e.message);
       }

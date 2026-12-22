@@ -40,12 +40,15 @@ from server.db import (
     PROJECT_ROOT,
     get_conn,
     get_model_settings,
+    get_public_generation_engines,
     get_session_by_token,
     login_or_register_user,
     mask_secret,
     now_str,
+    resolve_engine_llm_config,
     revoke_session_by_token,
     sanitize_workspace_id,
+    save_generation_engines,
     set_system_setting,
     user_to_workspace_id,
     workspace_private_dir,
@@ -66,8 +69,10 @@ from server.skill_engine import (
     generate_broll_pack,
     get_all_base_skills,
     get_genes_by_ids,
+    get_length_mode_label,
     list_available_genes,
     mechanical_punct_cleanup,
+    normalize_length_mode,
     parse_generated_draft_output,
     parse_uploaded_skill_gene,
     resolve_active_base_skills,
@@ -116,6 +121,9 @@ def serialize_draft_row(row: Any) -> dict[str, Any]:
             d[target] = json.loads(d.get(jf) or "[]")
         except Exception:
             d[target] = []
+    d["length_mode"] = normalize_length_mode(d.get("length_mode"))
+    d["length_label"] = get_length_mode_label(d["length_mode"])
+    d["engine_label"] = (d.get("engine_label") or "").strip()
     return d
 
 
@@ -266,7 +274,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             FROM recordings r
                             WHERE r.workspace_id = ?
                             ORDER BY r.date DESC, r.id DESC
-                            LIMIT 200
+                            LIMIT 1000
                             """,
                             (ws,),
                         ).fetchall()
@@ -293,6 +301,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             "asrBaseUrl": cfg.get("asrBaseUrl", ""),
                             "asrModel": cfg.get("asrModel", "whisper-1"),
                         },
+                        "generationEngines": get_public_generation_engines(),
                         "propagationBaseSkills": base_skills,
                         "toneSkills": genes,
                         "recordings": recs,
@@ -587,7 +596,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     saved_path.write_bytes(up["bytes"])
                     rel_path = str(saved_path.relative_to(PROJECT_ROOT))
 
-                    txt, dur_label, engine_used = transcribe_audio_smart(saved_path)
+                    try:
+                        txt, dur_label, engine_used = transcribe_audio_smart(saved_path)
+                    except Exception:
+                        try:
+                            saved_path.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                        raise
                     char_cnt = len(re.sub(r"\s+", "", txt))
                     temp_title = format_dated_recording_title(Path(orig_name).stem or "录音", date_str)
 
@@ -1370,9 +1386,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if isinstance(body.get("newAdminPasscode"), str) and len(body["newAdminPasscode"].strip()) >= 4:
                     cfg["adminPasscode"] = body["newAdminPasscode"].strip()
                 set_system_setting("model_settings", cfg)
+                if isinstance(body.get("generationEngines"), list):
+                    save_generation_engines(body["generationEngines"])
                 self._send_json(
                     HTTPStatus.OK,
-                    {"ok": True, "hasApiKey": bool(cfg.get("apiKey")), "apiKeyMasked": mask_secret(cfg.get("apiKey", ""))},
+                    {
+                        "ok": True,
+                        "hasApiKey": bool(cfg.get("apiKey")),
+                        "apiKeyMasked": mask_secret(cfg.get("apiKey", "")),
+                        "generationEngines": get_public_generation_engines(),
+                    },
                 )
                 return
 
@@ -1620,8 +1643,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         user_note = (body.get("userNote") or "").strip()
         revise_prev = (body.get("revisePreviousText") or "").strip()
         revise_inst = (body.get("reviseInstruction") or "").strip()
+        length_mode = normalize_length_mode(body.get("lengthMode"))
+        length_label = get_length_mode_label(length_mode)
+        engine_id = (body.get("engineId") or "").strip()
 
-        cfg = get_model_settings()
+        base_cfg = get_model_settings()
+        engine_cfg, engine_label = resolve_engine_llm_config(engine_id, base_cfg)
         active_base = resolve_active_base_skills(None)
         implanted_genes = get_genes_by_ids(ws, gene_ids)
 
@@ -1634,6 +1661,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             selected_points=selected_points,
             selected_topic=selected_topic,
             raw_transcript=raw_transcript,
+            length_mode=length_mode,
             user_note=user_note,
             revise_prev=revise_prev,
             revise_inst=revise_inst,
@@ -1651,10 +1679,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            emit_sse("stage", {"stage": "generating", "message": f"正在按【{gene_label}】生成逐字稿…"})
-            gen = stream_llm(cfg, system_prompt=sys_p, user_prompt=usr_p)
+            emit_sse(
+                "stage",
+                {
+                    "stage": "generating",
+                    "message": f"正在使用【{engine_label}】按【{gene_label} · {length_label}】生成逐字稿…",
+                },
+            )
+            gen = stream_llm(engine_cfg, system_prompt=sys_p, user_prompt=usr_p, timeout=180)
             chunks: list[str] = []
-            model_used = cfg.get("model", "")
+            model_used = engine_cfg.get("model", "")
             elapsed_ms = 0
             while True:
                 try:
@@ -1673,12 +1707,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             auto_refined = 0
             refine_log = ""
             if lint_res["hardCount"] > 0:
-                emit_sse("stage", {"stage": "polishing", "message": "正在做自然口语顺滑润色…"})
+                emit_sse("stage", {"stage": "polishing", "message": f"【{engine_label}】正在做自然口语顺滑润色…"})
                 refined_body, rlog = surgical_de_ai_refine(
                     body_text=body_clean,
                     hard_hits=lint_res["hard"],
                     gene_label=gene_label,
-                    cfg=cfg,
+                    cfg=engine_cfg,
                 )
                 new_lint = lint_script(refined_body, extra_taboos=extra_taboos)
                 if new_lint["hardCount"] <= lint_res["hardCount"]:
@@ -1700,7 +1734,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             UPDATE drafts
                             SET body_text = ?, char_count = ?, est_seconds = ?,
                                 lint_hard_json = ?, lint_warn_json = ?, auto_refined = ?,
-                                refine_log = ?, revise_instruction = ?, model_used = ?, elapsed_ms = ?
+                                refine_log = ?, revise_instruction = ?, model_used = ?,
+                                length_mode = ?, engine_label = ?, elapsed_ms = ?
                             WHERE id = ? AND workspace_id = ?
                             """,
                             (
@@ -1713,6 +1748,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                                 refine_log,
                                 revise_inst,
                                 model_used,
+                                length_mode,
+                                engine_label,
                                 elapsed_ms,
                                 target_draft_id,
                                 ws,
@@ -1740,8 +1777,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         gene_label, gene_ids_json, alt_hooks_json, body_text,
                         char_count, est_seconds, lint_hard_json, lint_warn_json,
                         auto_refined, refine_log, broll_pack_md, user_note,
-                        revise_instruction, model_used, elapsed_ms, created_at
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+                        revise_instruction, model_used, length_mode, engine_label, elapsed_ms, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ws,
@@ -1763,6 +1800,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         user_note,
                         revise_inst,
                         model_used,
+                        length_mode,
+                        engine_label,
                         elapsed_ms,
                         now_str(),
                     ),

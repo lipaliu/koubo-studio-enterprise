@@ -15,6 +15,9 @@ else
   PY_BIN="$(command -v python3)"
 fi
 
+PY_DIR="$(dirname "$PY_BIN")"
+export PATH="$PY_DIR:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
 PORT="${PORT:-18790}"
 HOST="${HOST:-0.0.0.0}"
 

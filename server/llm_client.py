@@ -29,8 +29,8 @@ def resolve_provider(provider: str, base_url: str, model: str, api_key: str) -> 
     k = (api_key or "").strip()
     is_google_official = (not b) or ("generativelanguage.googleapis.com" in b)
     if provider == "gemini" and not is_google_official:
-        if b.endswith("/v1") or k.startswith("sk-") or any(
-            m.startswith(p) for p in ("claude", "gpt", "deepseek", "o1", "o3", "o4", "qwen")
+        if b.endswith("/v1") or re.search(r"/v\d+$", b) or k.startswith("sk-") or any(
+            m.startswith(p) for p in ("claude", "gpt", "deepseek", "doubao", "seed", "ep-", "o1", "o3", "o4", "qwen")
         ):
             return "openai_compat"
     if is_google_official and provider != "gemini" and not k.startswith("sk-"):
@@ -212,6 +212,10 @@ def stream_llm(
             err_body = e.read().decode("utf-8", errors="replace")[:400]
         except Exception:
             pass
+        if e.code in (401, 403, 404) and ("model_not_found" in err_body or "权限" in err_body or e.code == 404):
+            raise RuntimeError(
+                f"当前网关未开通模型「{model}」或无访问权限（HTTP {e.code}），请在右上角「设置」中为该引擎配置可用模型 ID 或专属 API Key。"
+            ) from e
         raise RuntimeError(f"模型流式接口 HTTP {e.code}：{err_body}") from e
     except urllib.error.URLError as e:
         raise RuntimeError(f"无法连接模型网关：{e.reason}") from e

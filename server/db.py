@@ -39,10 +39,20 @@ def sanitize_workspace_id(ws_id: str | None) -> str:
     return cleaned[:64] if len(cleaned) >= 4 else "default_ws"
 
 
+LIU_LIANGZI_ALIASES = {"刘量子", "matisseliu", "matisse", "刘畅", "畅总"}
+
+
+def is_liuliangzi_alias(user_name: str | None) -> bool:
+    norm = re.sub(r"\s+", " ", (user_name or "").strip()).lower()
+    return norm in LIU_LIANGZI_ALIASES
+
+
 def user_to_workspace_id(user_name: str | None) -> str:
     norm = re.sub(r"\s+", " ", (user_name or "").strip()).lower()
     if not norm:
         return "guest_empty"
+    if norm in LIU_LIANGZI_ALIASES:
+        norm = "刘量子"
     digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:18]
     return f"user_{digest}"
 
@@ -233,6 +243,10 @@ def init_db() -> None:
         draft_cols = {r["name"] for r in conn.execute("PRAGMA table_info(drafts)").fetchall()}
         if "recording_id" not in draft_cols:
             conn.execute("ALTER TABLE drafts ADD COLUMN recording_id INTEGER")
+        if "length_mode" not in draft_cols:
+            conn.execute("ALTER TABLE drafts ADD COLUMN length_mode TEXT NOT NULL DEFAULT 'short_300_500'")
+        if "engine_label" not in draft_cols:
+            conn.execute("ALTER TABLE drafts ADD COLUMN engine_label TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_rec ON drafts(workspace_id, recording_id, id DESC)")
 
     try:
@@ -289,6 +303,158 @@ def get_model_settings() -> dict[str, Any]:
     return cfg
 
 
+def _build_default_generation_engines(base_cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    cfg = base_cfg or get_model_settings()
+    cur_model = (cfg.get("model") or "").strip()
+    claude_default_model = cur_model if "claude" in cur_model.lower() else "claude-sonnet-4-6"
+    return [
+        {
+            "id": "claude",
+            "label": "Claude",
+            "model": claude_default_model,
+            "provider": "openai_compat",
+            "baseUrl": "",
+            "apiKey": "",
+            "defaultChecked": True,
+        },
+        {
+            "id": "doubao_seed_2_1",
+            "label": "Doubao Seed 2.1",
+            "model": "doubao-seed-2.1",
+            "provider": "openai_compat",
+            "baseUrl": "",
+            "apiKey": "",
+            "defaultChecked": False,
+        },
+        {
+            "id": "gemini_4",
+            "label": "Gemini 4",
+            "model": "gemini-4",
+            "provider": "openai_compat",
+            "baseUrl": "",
+            "apiKey": "",
+            "defaultChecked": False,
+        },
+    ]
+
+
+def get_generation_engines() -> list[dict[str, Any]]:
+    base_cfg = get_model_settings()
+    defaults = _build_default_generation_engines(base_cfg)
+    saved = get_system_setting("generation_engines")
+    if not isinstance(saved, list) or not saved:
+        return defaults
+
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(saved, start=1):
+        if not isinstance(item, dict):
+            continue
+        eid = re.sub(r"[^a-zA-Z0-9_\-]", "", str(item.get("id") or "")).strip()[:40] or f"engine_{idx}"
+        if eid in seen_ids:
+            continue
+        label = str(item.get("label") or "").strip()[:36]
+        model = str(item.get("model") or "").strip()[:80]
+        if not label or not model:
+            continue
+        seen_ids.add(eid)
+        out.append(
+            {
+                "id": eid,
+                "label": label,
+                "model": model,
+                "provider": str(item.get("provider") or "openai_compat").strip() or "openai_compat",
+                "baseUrl": str(item.get("baseUrl") or "").strip(),
+                "apiKey": str(item.get("apiKey") or "").strip(),
+                "defaultChecked": bool(item.get("defaultChecked", idx == 1)),
+            }
+        )
+    return out or defaults
+
+
+def save_generation_engines(incoming: list[Any]) -> list[dict[str, Any]]:
+    existing_map = {e["id"]: e for e in get_generation_engines()}
+    cleaned: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, raw in enumerate(incoming or [], start=1):
+        if not isinstance(raw, dict):
+            continue
+        label = str(raw.get("label") or "").strip()[:36]
+        model = str(raw.get("model") or "").strip()[:80]
+        if not label or not model:
+            continue
+        raw_id = re.sub(r"[^a-zA-Z0-9_\-]", "", str(raw.get("id") or "")).strip()[:40]
+        eid = raw_id or f"eng_{idx}_{secrets.token_hex(3)}"
+        if eid in seen:
+            continue
+        seen.add(eid)
+        prev = existing_map.get(eid, {})
+        new_key = str(raw.get("apiKey") or "").strip()
+        clear_key = bool(raw.get("clearApiKey"))
+        final_key = "" if clear_key else (new_key if new_key else str(prev.get("apiKey") or ""))
+        cleaned.append(
+            {
+                "id": eid,
+                "label": label,
+                "model": model,
+                "provider": str(raw.get("provider") or prev.get("provider") or "openai_compat").strip(),
+                "baseUrl": str(raw.get("baseUrl") or "").strip(),
+                "apiKey": final_key,
+                "defaultChecked": bool(raw.get("defaultChecked", idx == 1)),
+            }
+        )
+    if not cleaned:
+        cleaned = _build_default_generation_engines()
+    if not any(e.get("defaultChecked") for e in cleaned):
+        cleaned[0]["defaultChecked"] = True
+    set_system_setting("generation_engines", cleaned)
+    return cleaned
+
+
+def get_public_generation_engines() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for e in get_generation_engines():
+        k = (e.get("apiKey") or "").strip()
+        out.append(
+            {
+                "id": e["id"],
+                "label": e["label"],
+                "model": e["model"],
+                "provider": e.get("provider") or "openai_compat",
+                "baseUrl": e.get("baseUrl") or "",
+                "hasCustomKey": bool(k),
+                "apiKeyMasked": mask_secret(k),
+                "defaultChecked": bool(e.get("defaultChecked")),
+            }
+        )
+    return out
+
+
+def resolve_engine_llm_config(engine_id: str | None, base_cfg: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
+    """根据所选生成引擎 ID 解析最终调用的 LLM 配置与显示名称（未填独立网关/密钥时自动继承全局默认配置）。"""
+    cfg = dict(base_cfg or get_model_settings())
+    engines = get_generation_engines()
+    target = None
+    if engine_id:
+        for e in engines:
+            if e["id"] == engine_id:
+                target = e
+                break
+    if not target and engines:
+        target = engines[0]
+    if not target:
+        return cfg, (cfg.get("model") or "默认引擎")
+
+    cfg["model"] = (target.get("model") or cfg.get("model") or "").strip()
+    if (target.get("baseUrl") or "").strip():
+        cfg["baseUrl"] = target["baseUrl"].strip()
+    if (target.get("apiKey") or "").strip():
+        cfg["apiKey"] = target["apiKey"].strip()
+    if (target.get("provider") or "").strip():
+        cfg["provider"] = target["provider"].strip()
+    return cfg, target["label"]
+
+
 def mask_secret(s: str) -> str:
     s = (s or "").strip()
     if not s:
@@ -328,20 +494,22 @@ def login_or_register_user(username: str, password: str, mode: str = "login") ->
             if not verify_password(password, row["password_hash"]):
                 raise ValueError("密码不正确")
             uid = int(row["id"])
-            disp = row["display_name"]
-            ws = row["workspace_id"]
+            disp = "刘量子" if is_liuliangzi_alias(clean_name) else row["display_name"]
+            ws = user_to_workspace_id("刘量子") if is_liuliangzi_alias(clean_name) else row["workspace_id"]
+            if disp != row["display_name"] or ws != row["workspace_id"]:
+                conn.execute("UPDATE users SET display_name=?, workspace_id=? WHERE id=?", (disp, ws, uid))
         else:
             ws = user_to_workspace_id(clean_name)
+            disp = "刘量子" if is_liuliangzi_alias(clean_name) else clean_name
             pw_hash = hash_password(password)
             cur = conn.execute(
                 """
                 INSERT INTO users(username, display_name, password_hash, workspace_id, created_at)
                 VALUES(?, ?, ?, ?, ?)
                 """,
-                (clean_name, clean_name, pw_hash, ws, now_str()),
+                (clean_name, disp, pw_hash, ws, now_str()),
             )
             uid = int(cur.lastrowid)
-            disp = clean_name
 
         token = secrets.token_urlsafe(32)
         conn.execute(

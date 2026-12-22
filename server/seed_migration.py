@@ -17,6 +17,7 @@ from .db import (
     get_conn,
     get_system_setting,
     init_db,
+    is_liuliangzi_alias,
     now_str,
     sanitize_workspace_id,
     set_system_setting,
@@ -73,7 +74,10 @@ LIU_LIANGZI_BUILTIN_SKILL: dict[str, Any] = {
     "tagline": "刘量子本人真实会谈与口播原声语感：3 秒直给明牌、5–14 字松弛碎句、真生意大白话打比方、说完大实话直接收住。",
     "tone_keywords": "我跟你讲啊、我说白了、跟你们交个实底、你听我说、其实本质是什么事儿呢、我给你举个例子、是不是这个道理、照着做就行了",
     "taboo_words": "一脸苦笑、对视了一眼、紧锣密鼓、汗颜、不是…而是…、不仅…更…、家人们、宝子们",
-    "content_md": """### 刘量子本人原声口播语气规则
+    "content_md": """### 刘量子本人身份底牌与原声口播语气规则
+0. **第一人称身份锚点（畅总 / 刘畅 / Matisse = 刘量子本人）**：
+   - 原始会议录音或纪要中出现的 **“畅总 / 刘畅 / 刘总 / Matisse”** 均指**我本人（官方 IP 名称：刘量子）**！写口播稿时一律以第一人称 **“我”** 自述我的判断、拍板与实战经历，对外公域口播如自报家门统一用 **“刘量子”**，绝不把我自己写成第三方外部操盘手。
+   - 个人真实底牌（正文只占 20% 自然带过）：理工编程背景 × 电影学院导演系美商 × 十年女装/直播电商操盘手（曾跑十亿级女装与 510 人 MCN 单场 6500 万 GMV），重庆闭关 8 个月自研 AI 画布与真人资产库平台（7 人团队月产 1 万条 AI 带货视频月销千万）。
 1. **3 秒直给明牌，主题前置、由头后置**：
    - 开口第一句话直接清清楚楚交代这期到底聊什么，或一句短狠实话直接进题；第二句再松弛地补由头（比如“今天是个纯聊天局，大家当个八卦听”或“正好把最近实操的思路集中汇总一下”），绝不把饭局、开会起因倒装到主题前面。
 2. **本人原声口癖与自然呼吸气口**：
@@ -182,7 +186,7 @@ def ensure_user_account_initialized(workspace_id: str, user_name: str) -> None:
     - 其他任何人登录：保持 100% 干净空白（零预设语气卡、零示例录音）。
     """
     clean_name = (user_name or "").strip()
-    if clean_name.lower() not in ("刘量子", "matisseliu"):
+    if not is_liuliangzi_alias(clean_name):
         return
 
     ws = sanitize_workspace_id(workspace_id)

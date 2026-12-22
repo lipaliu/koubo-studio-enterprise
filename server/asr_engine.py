@@ -73,58 +73,142 @@ def parse_srt_to_timestamped_text(srt_text: str) -> str:
     return "\n".join(lines_out) if lines_out else srt_text.strip()
 
 
-def probe_audio_duration(audio_path: Path) -> str:
-    ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        return ""
+def resolve_ffmpeg_binary() -> str | None:
+    """自动搜寻本机或虚拟环境内的 ffmpeg（含 .venv312/bin/ffmpeg、Homebrew 及 imageio_ffmpeg）。"""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    candidates = [
+        KOUBO_VENV_PYTHON.parent / "ffmpeg",
+        Path(sys.executable).parent / "ffmpeg",
+        Path("/opt/homebrew/bin/ffmpeg"),
+        Path("/usr/local/bin/ffmpeg"),
+        Path.home() / ".local/bin/ffmpeg",
+    ]
+    for c in candidates:
+        if c.exists() and os.access(str(c), os.X_OK):
+            return str(c)
+    py_bin = str(KOUBO_VENV_PYTHON) if KOUBO_VENV_PYTHON.exists() else sys.executable
     try:
-        proc = subprocess.run(
-            [
-                ffprobe,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                str(audio_path),
-            ],
+        pr = subprocess.run(
+            [py_bin, "-c", "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=8,
         )
-        return format_mmss(float((proc.stdout or "").strip()))
+        exe = (pr.stdout or "").strip()
+        if pr.returncode == 0 and exe and Path(exe).exists():
+            return exe
     except Exception:
-        return ""
+        pass
+    return None
+
+
+def convert_audio_to_16k_wav(audio_path: Path, wav_path: Path, ffmpeg_bin: str | None = None) -> None:
+    """将 m4a / mp3 / mp4 / wav 等任意音视频转为 16kHz 单声道 16-bit PCM WAV（优先 ffmpeg，macOS 原生 afconvert 兜底）。"""
+    ff = ffmpeg_bin or resolve_ffmpeg_binary()
+    errors: list[str] = []
+    if ff:
+        conv = subprocess.run(
+            [ff, "-y", "-i", str(audio_path), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path)],
+            capture_output=True,
+            text=True,
+            timeout=360,
+        )
+        if conv.returncode == 0 and wav_path.exists() and wav_path.stat().st_size > 200:
+            return
+        errors.append(f"ffmpeg 转换失败：{(conv.stderr or '')[-200:]}")
+
+    afconvert = shutil.which("afconvert") or ("/usr/bin/afconvert" if Path("/usr/bin/afconvert").exists() else None)
+    if afconvert:
+        conv2 = subprocess.run(
+            [afconvert, "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(audio_path), str(wav_path)],
+            capture_output=True,
+            text=True,
+            timeout=360,
+        )
+        if conv2.returncode == 0 and wav_path.exists() and wav_path.stat().st_size > 200:
+            return
+        errors.append(f"afconvert 转换失败：{(conv2.stderr or conv2.stdout or '')[-200:]}")
+
+    raise RuntimeError("；".join(errors) if errors else "本机未检测到 ffmpeg 或 afconvert，无法解码该音频文件。")
+
+
+def probe_audio_duration(audio_path: Path) -> str:
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(audio_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            return format_mmss(float((proc.stdout or "").strip()))
+        except Exception:
+            pass
+    afinfo = shutil.which("afinfo") or ("/usr/bin/afinfo" if Path("/usr/bin/afinfo").exists() else None)
+    if afinfo:
+        try:
+            proc = subprocess.run([afinfo, str(audio_path)], capture_output=True, text=True, timeout=10)
+            m = re.search(r"estimated duration:\s*([0-9.]+)\s*sec", proc.stdout or "")
+            if m:
+                return format_mmss(float(m.group(1)))
+        except Exception:
+            pass
+    return ""
 
 
 def transcribe_via_local_mlx(audio_path: Path) -> tuple[str, str]:
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("本机未检测到 ffmpeg，无法执行本地音频预处理。")
+    ffmpeg_bin = resolve_ffmpeg_binary()
     py_bin = str(KOUBO_VENV_PYTHON) if KOUBO_VENV_PYTHON.exists() else sys.executable
 
     with tempfile.TemporaryDirectory(prefix="koubo_asr_") as tmp_dir:
         wav_path = Path(tmp_dir) / "input_16k.wav"
         out_json = Path(tmp_dir) / "segments.json"
-        conv = subprocess.run(
-            [ffmpeg, "-y", "-i", str(audio_path), "-ac", "1", "-ar", "16000", str(wav_path)],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        if conv.returncode != 0 or not wav_path.exists():
-            raise RuntimeError(f"ffmpeg 转换音频失败：{(conv.stderr or '')[-240:]}")
+        convert_audio_to_16k_wav(audio_path, wav_path, ffmpeg_bin=ffmpeg_bin)
 
+        # 直接用标准库 wave + numpy 读取 16kHz 16-bit PCM WAV 喂给 mlx_whisper，彻底免疫 PATH 缺 ffmpeg 报错，并用 OpenCC 转简体中文
         runner_code = (
-            "import json, sys, mlx_whisper\n"
-            "res = mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[2], language='zh')\n"
+            "import json, sys, wave, numpy as np, mlx_whisper\n"
+            "with wave.open(sys.argv[1], 'rb') as wf:\n"
+            "    n_frames = wf.getnframes()\n"
+            "    rate = wf.getframerate()\n"
+            "    raw = wf.readframes(n_frames)\n"
+            "audio_np = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0\n"
+            "dur_sec = float(n_frames) / float(rate or 16000)\n"
+            "res = mlx_whisper.transcribe(audio_np, path_or_hf_repo=sys.argv[2], language='zh')\n"
+            "try:\n"
+            "    from opencc import OpenCC\n"
+            "    cc = OpenCC('t2s')\n"
+            "    res['text'] = cc.convert(res.get('text') or '')\n"
+            "    for seg in (res.get('segments') or []):\n"
+            "        seg['text'] = cc.convert(seg.get('text') or '')\n"
+            "except Exception:\n"
+            "    pass\n"
+            "res['_wav_duration_sec'] = dur_sec\n"
             "open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))\n"
         )
+        sub_env = dict(os.environ)
+        extra_dirs = [str(Path(py_bin).parent)]
+        if ffmpeg_bin:
+            extra_dirs.append(str(Path(ffmpeg_bin).parent))
+        sub_env["PATH"] = ":".join(extra_dirs + [sub_env.get("PATH", "")])
+
         proc = subprocess.run(
             [py_bin, "-c", runner_code, str(wav_path), DEFAULT_MLX_MODEL, str(out_json)],
             capture_output=True,
             text=True,
+            env=sub_env,
             timeout=1800,
         )
         if proc.returncode != 0 or not out_json.exists():
@@ -134,7 +218,7 @@ def transcribe_via_local_mlx(audio_path: Path) -> tuple[str, str]:
         data = json.loads(out_json.read_text(encoding="utf-8"))
         segments = data.get("segments") or []
         lines: list[str] = []
-        last_end = 0.0
+        last_end = float(data.get("_wav_duration_sec") or 0.0)
         for seg in segments:
             txt = (seg.get("text") or "").strip()
             if not txt:

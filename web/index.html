@@ -447,8 +447,27 @@
             </div>
           </div>
 
-          <!-- 创作发射条：当前选中选题锚点 + 补充叮嘱 + 实蓝主操作焦点 -->
+          <!-- 创作发射条：当前选中选题锚点 + 篇幅与多选生成引擎 + 补充叮嘱 + 实蓝主操作焦点 -->
           <div id="selectedTopicAnchorBar" class="selected-topic-anchor"></div>
+
+          <div class="gen-specs-bar" aria-label="篇幅字数与生成引擎选择">
+            <div class="spec-group">
+              <span class="spec-label">字数篇幅</span>
+              <div id="lengthModeBar" class="segmented-capsule" role="radiogroup" aria-label="稿件字数档位">
+                <button type="button" class="seg-pill active" data-len="short_300_500">300–500 字</button>
+                <button type="button" class="seg-pill" data-len="long_1000_plus">1000 字以上</button>
+              </div>
+            </div>
+
+            <div class="spec-group spec-group-engines">
+              <span class="spec-label">生成引擎 <em class="spec-hint">可多选</em></span>
+              <div id="engineMultiSelectBar" class="engine-pills-wrap" role="group" aria-label="生成引擎多选"></div>
+              <button type="button" id="btnOpenEngineConfig" class="engine-cfg-link" title="配置各生成引擎的模型 ID 或专属 API Key">
+                配置引擎
+              </button>
+            </div>
+          </div>
+
           <div class="launch-dock-bar">
             <input
               id="genExtraNoteInput"
@@ -523,16 +542,16 @@
 
   <!-- 设置浮层 -->
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsHeading">
-    <div class="modal-card">
+    <div class="modal-card modal-card-wide">
       <div class="modal-head">
-        <h3 id="settingsHeading">模型与语音设置</h3>
+        <h3 id="settingsHeading">模型、多生成引擎与语音设置</h3>
         <button type="button" id="btnCloseSettings" class="icon-circle-btn icon-circle-sm" aria-label="关闭设置">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-row-2">
           <div>
             <label class="field-label" for="cfgAdminPass">管理员口令</label>
-            <input id="cfgAdminPass" type="password" class="studio-input" placeholder="输入管理员口令" />
+            <input id="cfgAdminPass" type="password" class="studio-input" placeholder="输入管理员口令（默认 matisse888）" />
           </div>
           <div>
             <label class="field-label" for="cfgAsrMode">语音转写</label>
@@ -544,18 +563,29 @@
           </div>
         </div>
         <div style="margin-top:12px;">
-          <label class="field-label" for="cfgBaseUrl">Base URL</label>
+          <label class="field-label" for="cfgBaseUrl">默认网关 Base URL（用于总结选题及未单独填网关的引擎）</label>
           <input id="cfgBaseUrl" type="text" class="studio-input" placeholder="https://..." />
         </div>
         <div class="form-row-2" style="margin-top:12px;">
           <div>
-            <label class="field-label" for="cfgModel">模型</label>
+            <label class="field-label" for="cfgModel">默认总结/提炼模型</label>
             <input id="cfgModel" type="text" class="studio-input" />
           </div>
           <div>
-            <label class="field-label" for="cfgApiKey">API Key（留空不变）</label>
+            <label class="field-label" for="cfgApiKey">默认 API Key（留空不变）</label>
             <input id="cfgApiKey" type="password" class="studio-input" placeholder="sk-..." />
           </div>
+        </div>
+
+        <div class="cfg-engines-section">
+          <div class="cfg-engines-head">
+            <div>
+              <div class="field-label" style="margin:0;">可选生成引擎（支持工作台多选并行出稿）</div>
+              <div class="quiet-meta">各引擎专属 Base URL / API Key 留空时，自动共用上方默认网关与密钥</div>
+            </div>
+            <button type="button" id="btnAddCfgEngine" class="capsule-solo-btn btn-xs-pad">+ 新增引擎</button>
+          </div>
+          <div id="cfgEnginesList" class="cfg-engines-list"></div>
         </div>
       </div>
       <div class="modal-foot">
