@@ -153,13 +153,13 @@
     <!-- 右侧主工作面 -->
     <main class="workbench-main">
 
-      <!-- ======= 视图 A：新建 / 上传录音（有含义的声波空态与输入主角） ======= -->
+      <!-- ======= 视图 A：新建 / 上传录音（默认纯录音直传，选完即自动转写总结，零多余表单干扰） ======= -->
       <section id="uploadView" class="wb-upload-view hidden">
         <div class="intake-sheet">
           <div class="intake-head">
             <div class="intake-title-group">
-              <h2>上传录音</h2>
-              <p>自动转化为文字、提炼要点并生成标题归入左侧日期</p>
+              <h2 id="intakeHeading">上传录音</h2>
+              <p id="intakeSubhead">选好音频文件后自动转文字、提炼要点并生成标题归入左侧日期</p>
             </div>
             <div class="intake-head-right">
               <input id="newRecDate" type="date" class="capsule-date-input" aria-label="归属日期" />
@@ -167,46 +167,52 @@
             </div>
           </div>
 
-          <label for="newAudioInput" id="newAudioDropzone" class="tactile-dropzone">
-            <input
-              id="newAudioInput"
-              type="file"
-              multiple
-              accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.flac,.srt,.txt,.md"
-              hidden
-            />
-            <!-- 45°轻触感构造麦克风与声波图形 -->
-            <div class="tactile-mic-tile" aria-hidden="true">
-              <svg viewBox="0 0 36 36" fill="none">
-                <rect x="13" y="6" width="10" height="16" rx="5" stroke="#0071E3" stroke-width="2.2" />
-                <path d="M9 17.5a9 9 0 0 0 18 0M18 26.5v4M14 30.5h8" stroke="#1D1D1F" stroke-width="2" stroke-linecap="round" />
-                <circle cx="27" cy="9" r="3" fill="#FF9500" />
-              </svg>
+          <!-- 默认主面板：纯录音上传 -->
+          <div id="audioIntakePane">
+            <label for="newAudioInput" id="newAudioDropzone" class="tactile-dropzone">
+              <input
+                id="newAudioInput"
+                type="file"
+                multiple
+                accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.flac,.srt,.txt,.md"
+                hidden
+              />
+              <div class="tactile-mic-tile" aria-hidden="true">
+                <svg viewBox="0 0 36 36" fill="none">
+                  <rect x="13" y="6" width="10" height="16" rx="5" stroke="#0071E3" stroke-width="2.2" />
+                  <path d="M9 17.5a9 9 0 0 0 18 0M18 26.5v4M14 30.5h8" stroke="#1D1D1F" stroke-width="2" stroke-linecap="round" />
+                  <circle cx="27" cy="9" r="3" fill="#FF9500" />
+                </svg>
+              </div>
+              <div class="drop-headline">选择录音文件，或拖入此处</div>
+              <div class="drop-subnote">选定后自动开始转写与总结，无需额外点击提交</div>
+              <div class="drop-formats">
+                <span>.m4a</span><span>.mp3</span><span>.wav</span><span>.mp4</span><span>.srt</span><span>.txt</span>
+              </div>
+            </label>
+
+            <div id="intakeSwitchWrap" class="intake-mode-switch">
+              <button type="button" id="btnShowPasteMode" class="quiet-switch-link">没有音频文件？改用粘贴文字录入</button>
             </div>
-            <div class="drop-headline">选择录音文件，或拖入此处</div>
-            <div class="drop-formats">
-              <span>.m4a</span><span>.mp3</span><span>.wav</span><span>.mp4</span><span>.srt</span><span>.txt</span>
+          </div>
+
+          <!-- 按需切换次面板：无音频时粘贴文字 -->
+          <div id="pasteIntakePane" class="paste-only-pane hidden">
+            <textarea
+              id="newPasteTextInput"
+              class="studio-textarea"
+              rows="6"
+              placeholder="在此粘贴已有的文字稿或会议记录…"
+            ></textarea>
+            <div class="paste-foot">
+              <button type="button" id="btnBackToAudioMode" class="capsule-solo-btn">← 返回上传录音</button>
+              <button type="button" id="btnCreateFromPaste" class="btn-primary-solid">总结并归档</button>
             </div>
-          </label>
+          </div>
 
           <div id="uploadProgressBar" class="status-ribbon hidden" role="status" aria-live="polite">
             <span class="amber-pulse"></span>
             <span id="uploadProgressText">正在转化为文字…</span>
-          </div>
-
-          <div class="paste-section">
-            <div class="paste-label-row">
-              <span>或粘贴已有文字稿</span>
-            </div>
-            <textarea
-              id="newPasteTextInput"
-              class="studio-textarea"
-              rows="4"
-              placeholder="在此粘贴录音文字稿或会议记录…"
-            ></textarea>
-            <div class="paste-foot">
-              <button type="button" id="btnCreateFromPaste" class="btn-primary-solid">总结并归档</button>
-            </div>
           </div>
         </div>
       </section>

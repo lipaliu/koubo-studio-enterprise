@@ -326,9 +326,21 @@
 
   // ================= 3. 上传录音 -> 转文字 -> 总结与自动重命名 =================
 
+  function setIntakeSubMode(mode) {
+    const isPaste = mode === "paste";
+    $("#audioIntakePane").classList.toggle("hidden", isPaste);
+    $("#pasteIntakePane").classList.toggle("hidden", !isPaste);
+    $("#intakeHeading").textContent = isPaste ? "粘贴文字稿" : "上传录音";
+    $("#intakeSubhead").textContent = isPaste
+      ? "直接粘贴已有文字记录，自动提炼要点并生成标题归档"
+      : "选好音频文件后自动转文字、提炼要点并生成标题归入左侧日期";
+    if (isPaste) setTimeout(() => $("#newPasteTextInput").focus(), 30);
+  }
+
   function switchToUploadView() {
     state.viewMode = "upload";
     $("#newRecDate").value = todayStr();
+    setIntakeSubMode("audio");
     $("#uploadView").classList.remove("hidden");
     $("#recordingView").classList.add("hidden");
     $("#btnCancelUploadView").classList.toggle("hidden", !state.currentRec);
@@ -1018,6 +1030,8 @@
     drop.addEventListener("drop", (e) => {
       if (e.dataTransfer?.files?.length) handleNewAudioFiles(e.dataTransfer.files);
     });
+    $("#btnShowPasteMode").addEventListener("click", () => setIntakeSubMode("paste"));
+    $("#btnBackToAudioMode").addEventListener("click", () => setIntakeSubMode("audio"));
     $("#btnCreateFromPaste").addEventListener("click", handleCreateFromPastedText);
 
     $("#recTitleInput").addEventListener("input", (e) => autoFitTextarea(e.target));

@@ -182,7 +182,7 @@ def ensure_user_account_initialized(workspace_id: str, user_name: str) -> None:
     - 其他任何人登录：保持 100% 干净空白（零预设语气卡、零示例录音）。
     """
     clean_name = (user_name or "").strip()
-    if clean_name != "刘量子":
+    if clean_name.lower() not in ("刘量子", "matisseliu"):
         return
 
     ws = sanitize_workspace_id(workspace_id)
