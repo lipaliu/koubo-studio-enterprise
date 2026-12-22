@@ -3,82 +3,171 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Koubo · 录音归档与多语气 Skill 写稿工作台</title>
+  <title>录音写稿工作台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
 
-    <!-- ================= 最左侧：按日期排列的录音归档侧边栏 ================= -->
-    <aside class="date-sidebar" aria-label="按日期排列的录音归档列表">
+  <!-- ================= 独立全屏登录界面（非对称双平面构图：左构造声波与叠卡 + 右纯白实底登录） ================= -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-stage">
+      <!-- 左平面：45°轻触感几何构造网格 + 声波转层叠稿卡视觉 -->
+      <div class="auth-visual-plane" aria-hidden="true">
+        <div class="auth-visual-top">
+          <div class="brand-mark-tile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" />
+            </svg>
+          </div>
+          <span class="auth-studio-tag">VOICE TO SCRIPT STUDIO</span>
+        </div>
+
+        <!-- 构造几何插画：声波脉络 -> 层叠多语气稿件卡 -->
+        <div class="auth-artwork">
+          <svg viewBox="0 0 320 210" class="artwork-svg" fill="none">
+            <!-- 构造辅助网格线 -->
+            <g stroke="rgba(255,255,255,0.07)" stroke-width="1">
+              <line x1="0" y1="52" x2="320" y2="52" />
+              <line x1="0" y1="105" x2="320" y2="105" />
+              <line x1="0" y1="158" x2="320" y2="158" />
+              <line x1="80" y1="0" x2="80" y2="210" />
+              <line x1="160" y1="0" x2="160" y2="210" />
+              <line x1="240" y1="0" x2="240" y2="210" />
+              <circle cx="96" cy="105" r="56" stroke-dasharray="3 3" />
+            </g>
+            <!-- 左侧声波胶囊柱 -->
+            <g stroke-linecap="round">
+              <line x1="34" y1="92" x2="34" y2="118" stroke="#8E8DFF" stroke-width="5" />
+              <line x1="50" y1="74" x2="50" y2="136" stroke="#5E5CE6" stroke-width="5" />
+              <line x1="66" y1="56" x2="66" y2="154" stroke="#0071E3" stroke-width="5.5" />
+              <line x1="82" y1="80" x2="82" y2="130" stroke="#FF9500" stroke-width="5.5" />
+              <line x1="98" y1="66" x2="98" y2="144" stroke="#0071E3" stroke-width="5.5" />
+              <line x1="114" y1="88" x2="114" y2="122" stroke="#5E5CE6" stroke-width="5" />
+            </g>
+            <!-- 层叠稿件平面（后层紫卡 + 前层亮白主稿卡） -->
+            <g transform="translate(152, 36) rotate(4)">
+              <rect x="10" y="6" width="136" height="122" rx="16" fill="#5E5CE6" fill-opacity="0.34" stroke="rgba(255,255,255,0.22)" />
+            </g>
+            <g transform="translate(144, 42) rotate(-2)">
+              <rect x="0" y="0" width="144" height="126" rx="16" fill="rgba(255,255,255,0.95)" />
+              <rect x="16" y="18" width="44" height="14" rx="7" fill="#0071E3" />
+              <circle cx="122" cy="25" r="5" fill="#FF9500" />
+              <rect x="16" y="46" width="110" height="7" rx="3.5" fill="#1D1D1F" fill-opacity="0.82" />
+              <rect x="16" y="62" width="94" height="7" rx="3.5" fill="#1D1D1F" fill-opacity="0.35" />
+              <rect x="16" y="78" width="104" height="7" rx="3.5" fill="#1D1D1F" fill-opacity="0.35" />
+              <rect x="16" y="98" width="66" height="7" rx="3.5" fill="#5E5CE6" fill-opacity="0.65" />
+            </g>
+          </svg>
+        </div>
+
+        <div class="auth-visual-foot">
+          <h2>录音写稿工作台</h2>
+          <p>按日期归档每一场语音思考，客观总结唯一沉淀，以你自己的语气生成逐字稿。</p>
+        </div>
+      </div>
+
+      <!-- 右平面：纯白实底登录表单 -->
+      <div class="auth-form-plane">
+        <div class="auth-form-header">
+          <h1>进入工作台</h1>
+          <div class="auth-tabs" role="tablist" aria-label="登录或注册">
+            <button type="button" class="auth-tab active" data-amode="login">登录</button>
+            <button type="button" class="auth-tab" data-amode="register">注册账号</button>
+          </div>
+        </div>
+
+        <form id="authForm" class="auth-form" autocomplete="off">
+          <div class="auth-field">
+            <label for="authUsername">账号</label>
+            <input id="authUsername" type="text" class="studio-input" placeholder="输入账号或姓名" required />
+          </div>
+
+          <div class="auth-field">
+            <label for="authPassword">密码</label>
+            <input id="authPassword" type="password" class="studio-input" placeholder="输入密码（至少 4 位）" required />
+          </div>
+
+          <div id="authErrorBox" class="auth-error hidden" role="alert"></div>
+
+          <button type="submit" id="btnAuthSubmit" class="btn-primary-solid btn-auth-submit">登录</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 登录后主工作台 ================= -->
+  <div id="appShell" class="app-shell hidden">
+
+    <!-- 左侧固定导航轨：日期归档栏 -->
+    <aside class="date-sidebar" aria-label="按日期排列的录音归档">
       <div class="sidebar-top">
         <div class="brand-row">
           <div class="brand-id">
-            <span class="brand-logo">K</span>
+            <span class="brand-mark-sm" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                <path d="M3.5 8.5v3M7 6v8M10.5 3.5v13M14 6.5v7M17 9v2" />
+              </svg>
+            </span>
             <span class="brand-name">录音写稿工作台</span>
           </div>
-          <span id="engineDotBadge" class="engine-mini-pill" title="模型连接状态">
-            <i class="dot"></i>
-            <span id="engineDotText">连接中</span>
-          </span>
+          <button type="button" id="btnOpenSettings" class="icon-circle-btn" aria-label="模型与语音设置" title="设置">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="10" cy="10" r="2.6" />
+              <path d="M10 2.8v1.7M10 15.5v1.7M3.9 5.5l1.3 1M14.8 13.5l1.3 1M2.8 10h1.7M15.5 10h1.7M3.9 14.5l1.3-1M14.8 6.5l1.3-1" />
+            </svg>
+          </button>
         </div>
 
-        <button type="button" id="btnNewRecordingView" class="btn-new-rec">
-          🎙️ + 上传新录音 / 新建
+        <button type="button" id="btnNewRecordingView" class="btn-primary-solid btn-new-rec">
+          <svg viewBox="0 0 18 18" class="ico-16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M9 3.5v11M3.5 9h11" />
+          </svg>
+          <span>新建录音</span>
         </button>
 
-        <div class="search-box">
-          <input id="sidebarSearchInput" type="search" placeholder="搜索录音标题或总结…" />
+        <div class="search-pill">
+          <svg viewBox="0 0 18 18" class="search-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <circle cx="8" cy="8" r="4.8" />
+            <path d="M11.6 11.6L15 15" />
+          </svg>
+          <input id="sidebarSearchInput" type="search" placeholder="搜索录音" aria-label="搜索录音" />
         </div>
       </div>
 
       <!-- 按日期分组排列的录音列表 -->
       <div id="dateGroupedList" class="sidebar-rec-list"></div>
 
-      <!-- 左下角：当前登录账号 -->
-      <div class="sidebar-profile" id="btnSwitchProfile" title="点击切换登录账号">
-        <div class="profile-avatar" id="profileAvatar">未</div>
+      <!-- 左下角：当前账号与退出胶囊 -->
+      <div class="sidebar-profile">
+        <div class="profile-avatar" id="profileAvatar">-</div>
         <div class="profile-info">
           <div class="profile-name-row">
-            <span id="profileNameLabel">未登录</span>
-            <span class="profile-switch-link">切换账号</span>
+            <span id="profileNameLabel">-</span>
+            <button type="button" id="btnLogout" class="logout-pill-btn" title="退出当前账号">退出</button>
           </div>
-          <div id="profileSkillLabel" class="profile-skill-sub">点击输入名字登录</div>
+          <div id="profileSkillLabel" class="profile-skill-sub"></div>
         </div>
       </div>
     </aside>
 
-    <!-- ================= 右侧主工作台 ================= -->
-    <div class="workbench-main">
+    <!-- 右侧主工作面 -->
+    <main class="workbench-main">
 
-      <!-- 顶部轻量工具栏 -->
-      <header class="wb-topbar">
-        <div class="wb-breadcrumb">
-          <span id="wbBreadcrumbText">录音转文字 · 总结提炼 · 多语气出稿</span>
-        </div>
-        <div class="wb-topbar-actions">
-          <button type="button" id="btnTopUploadQuick" class="btn btn-secondary btn-xs">🎙️ 上传录音</button>
-          <button type="button" id="btnViewBasePropagation" class="btn btn-ghost btn-xs">🏛️ 底层传播 Skill</button>
-          <a href="/cover-kit/" class="btn btn-ghost btn-xs" style="text-decoration:none;">🎨 AI日报封面</a>
-          <button type="button" id="btnOpenSettings" class="btn btn-ghost btn-xs" title="模型网关与语音设置">⚙️ 设置</button>
-        </div>
-      </header>
-
-      <!-- ======= 视图 A：上传新录音 / 新建语料面板 ======= -->
+      <!-- ======= 视图 A：新建 / 上传录音（有含义的声波空态与输入主角） ======= -->
       <section id="uploadView" class="wb-upload-view hidden">
-        <div class="upload-stage-card">
-          <div class="upload-stage-head">
-            <div>
-              <h2>上传新录音 · 自动转文字、总结与重命名归档</h2>
-              <p class="muted-sm">上传后自动转化为文字、客观总结并提炼要点，同时根据聊天内容<strong>自动重命名标题</strong>归入左侧对应日期栏。</p>
+        <div class="intake-sheet">
+          <div class="intake-head">
+            <div class="intake-title-group">
+              <h2>上传录音</h2>
+              <p>自动转化为文字、提炼要点并生成标题归入左侧日期</p>
             </div>
-            <div class="upload-date-field">
-              <label for="newRecDate">归属日期</label>
-              <input id="newRecDate" type="date" class="wf-input wf-input-sm" />
+            <div class="intake-head-right">
+              <input id="newRecDate" type="date" class="capsule-date-input" aria-label="归属日期" />
+              <button type="button" id="btnCancelUploadView" class="capsule-solo-btn hidden">返回</button>
             </div>
           </div>
 
-          <label for="newAudioInput" id="newAudioDropzone" class="big-upload-zone">
+          <label for="newAudioInput" id="newAudioDropzone" class="tactile-dropzone">
             <input
               id="newAudioInput"
               type="file"
@@ -86,385 +175,336 @@
               accept=".m4a,.mp3,.wav,.aac,.mp4,.webm,.ogg,.flac,.srt,.txt,.md"
               hidden
             />
-            <div class="upload-icon-circle">🎙️</div>
-            <div class="upload-main-title">点击选择录音，或把录音文件直接拖进这里</div>
-            <div class="upload-sub-hint">
-              支持 <code>.m4a</code> <code>.mp3</code> <code>.wav</code> <code>.mp4</code> <code>.srt</code> <code>.txt</code>（可一次拖入多条录音，逐条自动转文字 + 总结 + 自动重命名标题）
+            <!-- 45°轻触感构造麦克风与声波图形 -->
+            <div class="tactile-mic-tile" aria-hidden="true">
+              <svg viewBox="0 0 36 36" fill="none">
+                <rect x="13" y="6" width="10" height="16" rx="5" stroke="#0071E3" stroke-width="2.2" />
+                <path d="M9 17.5a9 9 0 0 0 18 0M18 26.5v4M14 30.5h8" stroke="#1D1D1F" stroke-width="2" stroke-linecap="round" />
+                <circle cx="27" cy="9" r="3" fill="#FF9500" />
+              </svg>
+            </div>
+            <div class="drop-headline">选择录音文件，或拖入此处</div>
+            <div class="drop-formats">
+              <span>.m4a</span><span>.mp3</span><span>.wav</span><span>.mp4</span><span>.srt</span><span>.txt</span>
             </div>
           </label>
 
-          <div id="uploadProgressBar" class="generating-bar hidden" style="margin-top:14px;">
-            <span class="pulse-dot"></span>
-            <span id="uploadProgressText">正在将录音转化为文字…</span>
+          <div id="uploadProgressBar" class="status-ribbon hidden" role="status" aria-live="polite">
+            <span class="amber-pulse"></span>
+            <span id="uploadProgressText">正在转化为文字…</span>
           </div>
 
-          <div class="paste-divider"><span>或者直接粘贴文字新建归档</span></div>
-
-          <div class="paste-create-box">
+          <div class="paste-section">
+            <div class="paste-label-row">
+              <span>或粘贴已有文字稿</span>
+            </div>
             <textarea
               id="newPasteTextInput"
-              class="wf-textarea"
+              class="studio-textarea"
               rows="4"
-              placeholder="直接贴入已有的录音文字稿、飞书妙记或会议随笔，系统同样会自动总结要点、自动重命名标题并归入左侧日期栏…"
+              placeholder="在此粘贴录音文字稿或会议记录…"
             ></textarea>
-            <div class="paste-create-foot">
-              <button type="button" id="btnCancelUploadView" class="btn btn-ghost btn-sm">返回当前录音</button>
-              <button type="button" id="btnCreateFromPaste" class="btn btn-primary">📝 总结并自动命名归档 →</button>
+            <div class="paste-foot">
+              <button type="button" id="btnCreateFromPaste" class="btn-primary-solid">总结并归档</button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- ======= 视图 B：选中某条录音的工作台（客观总结唯一 + 下方多语气 Skill 出不同稿） ======= -->
-      <section id="recordingView" class="wb-recording-view">
+      <!-- ======= 视图 B：单条录音编辑与多语气出稿面 ======= -->
+      <section id="recordingView" class="wb-recording-view hidden">
 
-        <!-- 顶部：自动重命名后的大标题 & 录音元信息 & 原声播放器 -->
-        <div class="rec-hero-card">
-          <div class="rec-meta-bar">
-            <div class="rec-meta-left">
-              <input id="recDateInput" type="date" class="date-pill-input" title="修改归属日期后左侧列表自动重排" />
-              <span class="auto-title-badge">✨ AI 自动重命名</span>
-              <span id="recOrigFileBadge" class="meta-chip">原文件：-</span>
-              <span id="recStatsBadge" class="meta-chip">0 字</span>
+        <!-- 1. 当前对象头部（标题直接承载于画布，右上配成组通透操作胶囊） -->
+        <header class="object-header">
+          <div class="object-meta-row">
+            <div class="object-badges">
+              <input id="recDateInput" type="date" class="capsule-date-input" aria-label="录音日期" />
+              <span id="recOrigFileBadge" class="quiet-meta"></span>
+              <span id="recStatsBadge" class="quiet-meta"></span>
             </div>
-            <div class="rec-meta-right">
-              <button type="button" id="btnAiAutoRename" class="btn btn-secondary btn-xs" title="根据录音内容让 AI 重新拟定标题">
-                ✨ AI 重新命名
+
+            <!-- 成组操作胶囊（toolbar.png 规范：胶囊成组、细亮边、内部细分隔） -->
+            <div class="capsule-toolbar" role="group" aria-label="录音管理操作">
+              <button type="button" id="btnAiAutoRename" class="cap-btn" title="根据内容自动重命名标题">
+                <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12.8V15h2.2l7.4-7.4-2.2-2.2L3 12.8zM14.2 5.2a1.2 1.2 0 0 0 0-1.7l-.7-.7a1.2 1.2 0 0 0-1.7 0l-1 1 2.2 2.2 1.2-.8z" />
+                </svg>
+                <span>自动命名</span>
               </button>
-              <button type="button" id="btnDeleteRecording" class="btn btn-danger-ghost btn-xs" title="删除这条录音及关联稿件">
-                🗑️ 删除
+              <span class="cap-sep"></span>
+              <button type="button" id="btnDeleteRecording" class="cap-btn cap-btn-danger" title="删除此条录音">
+                <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                  <path d="M4 5.2h10M7.2 5.2V3.8c0-.5.4-.8.8-.8h2c.4 0 .8.3.8.8v1.4M5.4 5.2l.6 9.2c0 .6.5 1.1 1.1 1.1h3.8c.6 0 1.1-.5 1.1-1.1l.6-9.2" />
+                </svg>
+                <span>删除</span>
               </button>
             </div>
           </div>
 
-          <div class="rec-title-edit-wrap">
-            <input
-              id="recTitleInput"
-              type="text"
-              class="rec-title-input"
-              placeholder="录音标题（点击可直接修改）…"
-              aria-label="录音标题"
-            />
-          </div>
+          <textarea
+            id="recTitleInput"
+            rows="1"
+            class="object-title-input"
+            placeholder="录音标题"
+            aria-label="录音标题"
+          ></textarea>
 
-          <!-- 原声回放条（仅当存在上传音频文件时显示） -->
-          <div id="audioPlayerWrap" class="audio-player-wrap hidden">
+          <div id="audioPlayerWrap" class="audio-bar-card hidden">
             <audio id="recAudioPlayer" controls preload="metadata"></audio>
           </div>
-        </div>
+        </header>
 
-        <!-- 上半层（客观唯一层）：同一段录音的「转写文字」+「总结与提炼要点」 -->
-        <div class="objective-layer-label">
-          <span>客观事实层 · 同一段录音转写与总结固定一致（供下方任意个人语气 Skill 共用）</span>
-        </div>
-
-        <div class="objective-grid">
-          <!-- 框 01：录音转文字 -->
-          <div class="wf-box">
-            <div class="wf-box-head">
-              <div class="wf-title-row">
-                <span class="wf-step-tag">框 01</span>
+        <!-- 2. 客观内容对开页（Material Split：同一白底实面内左原文、右总结要点，无双重硬黑框） -->
+        <section class="editorial-split-sheet" aria-label="录音原文与客观总结">
+          <!-- 左对开：录音转文字 -->
+          <div class="split-pane split-pane-left">
+            <div class="pane-bar">
+              <div class="pane-title-group">
                 <h3>录音转文字</h3>
-                <span id="trCharBadge" class="wf-state">0 字</span>
+                <span id="trCharBadge" class="count-pill">0 字</span>
               </div>
-              <div class="wf-head-tools">
-                <button type="button" id="btnCopyTranscript" class="btn btn-ghost btn-xs">复制原文</button>
-                <button type="button" id="btnSaveTranscript" class="btn btn-ghost btn-xs">保存修改</button>
-                <button type="button" id="btnResummarize" class="btn btn-secondary btn-xs">🔄 重新总结并命名</button>
+              <div class="capsule-toolbar capsule-toolbar-sm" role="group" aria-label="原文操作">
+                <button type="button" id="btnCopyTranscript" class="cap-btn">复制</button>
+                <span class="cap-sep"></span>
+                <button type="button" id="btnSaveTranscript" class="cap-btn">保存</button>
+                <span class="cap-sep"></span>
+                <button type="button" id="btnResummarize" class="cap-btn">重总结</button>
               </div>
-            </div>
-            <div class="wf-box-body">
-              <textarea
-                id="recTranscriptInput"
-                class="wf-textarea wf-textarea-tall"
-                rows="11"
-                placeholder="录音转化出的原始文字…"
-              ></textarea>
-            </div>
-          </div>
-
-          <!-- 框 02：总结与提炼要点 -->
-          <div class="wf-box">
-            <div class="wf-box-head">
-              <div class="wf-title-row">
-                <span class="wf-step-tag">框 02</span>
-                <h3>总结与提炼要点</h3>
-                <span id="kpCountBadge" class="wf-state wf-state-ready">0 条要点</span>
-              </div>
-              <div class="wf-head-tools">
-                <button type="button" id="btnToggleAllKps" class="link-btn">全选要点</button>
-              </div>
-            </div>
-            <div class="wf-box-body">
-              <div class="sub-block">
-                <label class="sub-label" for="recSummaryInput">录音客观总结</label>
-                <textarea
-                  id="recSummaryInput"
-                  class="wf-textarea wf-textarea-sm"
-                  rows="3"
-                  placeholder="自动提炼的客观大白话总结…"
-                ></textarea>
-              </div>
-
-              <div class="sub-block">
-                <div class="sub-label-row">
-                  <span class="sub-label">提炼出的核心要点（勾选本次生成要覆盖的要点）</span>
-                  <span id="kpSelectedLabel" class="meta-text">已选 0 条</span>
-                </div>
-                <div id="keypointsContainer" class="keypoints-list"></div>
-                <div class="add-point-row">
-                  <input id="addKpInput" type="text" class="wf-input wf-input-sm" placeholder="+ 补充一条要点，回车添加…" />
-                  <button type="button" id="btnAddKp" class="btn btn-secondary btn-xs">添加</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 框间连接导线：客观总结 -> 底层统一传播 Skill × 个人语气 Skill -> 成片逐字稿 -->
-        <div class="wf-connector">
-          <div class="wf-wire"></div>
-          <div class="wf-conn-pill">
-            ↓ 统一底层「自媒体传播与去 AI 味 Skill」 × 自由选择「个人语气 Skill」生成不同稿子 ↓
-          </div>
-          <div class="wf-wire"></div>
-        </div>
-
-        <!-- 框 03：选择本次生成使用的语气 Skill（默认选中登录时绑定的个人语气 Skill） -->
-        <div class="wf-box">
-          <div class="wf-box-head">
-            <div class="wf-title-row">
-              <span class="wf-step-tag">框 03</span>
-              <h3>选择本次生成的语气 Skill</h3>
-              <span id="currentGenSkillBadge" class="wf-state wf-state-ready">默认我的语气</span>
-            </div>
-            <div class="wf-head-tools">
-              <label for="uploadSkillFileInput" class="btn btn-secondary btn-xs" style="cursor:pointer;">
-                ⬆️ 上传本地 Skill (.md/.txt)
-                <input id="uploadSkillFileInput" type="file" multiple accept=".md,.txt,.json" hidden />
-              </label>
-              <button type="button" id="btnOpenNewSkillDrawer" class="btn btn-primary btn-xs">+ 新建我的语气 Skill</button>
-            </div>
-          </div>
-
-          <div class="wf-box-body">
-            <div id="toneSkillsBar" class="skills-grid"></div>
-
-            <!-- 框内直开：新建 / 编辑个人语气 Skill -->
-            <div id="skillEditorDrawer" class="skill-creator hidden">
-              <div class="skill-creator-head">
-                <strong id="skillEditorHeading">新建我的个人语气 Skill</strong>
-                <button type="button" id="btnCloseSkillDrawer" class="btn btn-ghost btn-xs">收起 ✕</button>
-              </div>
-              <input type="hidden" id="editSkillId" />
-              <div class="form-row-2">
-                <div>
-                  <label class="field-label" for="editSkillName">语气 Skill 名称</label>
-                  <input id="editSkillName" type="text" class="wf-input" placeholder="例如：我的实战口播语气 / 小王的种草语气" />
-                </div>
-                <div>
-                  <label class="field-label" for="editSkillTagline">一句话语气特点（可选）</label>
-                  <input id="editSkillTagline" type="text" class="wf-input" placeholder="例如：短句大白话、上来算真账、带点犀利吐槽" />
-                </div>
-              </div>
-              <div style="margin-top:10px;">
-                <label class="field-label" for="editSkillContent">写下你的语气规则，或直接贴 1–2 篇你自己的逐字稿样本</label>
-                <textarea
-                  id="editSkillContent"
-                  class="wf-textarea wf-textarea-sm"
-                  rows="5"
-                  placeholder="可直接写开口习惯、句长呼吸、口头禅与禁用词；也可直接贴入 1-2 篇代表你语气的样稿，点下方「从样稿自动提炼」！"
-                ></textarea>
-              </div>
-              <div class="skill-creator-foot">
-                <div class="btn-group">
-                  <label class="check-label">
-                    <input type="checkbox" id="chkSetAsMyDefault" checked />
-                    <span>设为我的默认语气 Skill</span>
-                  </label>
-                </div>
-                <div class="btn-group">
-                  <button type="button" id="btnDeleteSkill" class="btn btn-danger-ghost btn-sm hidden">删除</button>
-                  <button type="button" id="btnDistillSkill" class="btn btn-secondary btn-sm">✨ 从样稿自动提炼</button>
-                  <button type="button" id="btnSaveSkill" class="btn btn-primary btn-sm">💾 保存语气 Skill</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- 发射栏：按选定语气 Skill 为当前录音生成新逐字稿 -->
-            <div class="generate-launch-bar">
-              <input
-                id="genExtraNoteInput"
-                type="text"
-                class="wf-input"
-                placeholder="补充叮嘱（可选，如：压在 240 字内 / 第一句直接甩数字）"
-              />
-              <button type="button" id="btnGenerateNewDraft" class="btn-launch-flow">
-                ✨ 按所选语气 Skill 生成逐字稿
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="wf-connector">
-          <div class="wf-wire"></div>
-        </div>
-
-        <!-- 框 04：成片逐字稿（同一段录音用不同语气 Skill 生成的多版稿件并排切换！） -->
-        <div id="draftSectionBox" class="wf-box wf-box-output">
-          <div class="wf-box-head">
-            <div class="wf-title-row">
-              <span class="wf-step-tag wf-step-tag-done">框 04</span>
-              <h3>成片逐字稿</h3>
-              <span id="activeDraftSkillPill" class="wf-state wf-state-ready">等待生成</span>
-            </div>
-            <div class="wf-head-tools">
-              <span id="draftWordStats" class="meta-text">0 字 · 约 0 秒</span>
-            </div>
-          </div>
-
-          <div class="wf-box-body">
-            <!-- 多语气版本标签栏 -->
-            <div id="draftTabsBar" class="draft-tabs-bar"></div>
-
-            <div id="draftStreamBar" class="generating-bar hidden" role="status" aria-live="polite">
-              <span class="pulse-dot"></span>
-              <span id="draftStreamText">正在按所选语气 Skill 流式生成逐字稿…</span>
             </div>
 
             <textarea
-              id="draftEditorBody"
-              class="wf-textarea wf-textarea-output"
-              rows="11"
-              placeholder="在上方框 03 点选你的语气 Skill（或任意其他语气 Skill），点击「✨ 按所选语气 Skill 生成逐字稿」。同一条录音可连续换不同语气生成多版稿子在此对比！"
+              id="recTranscriptInput"
+              class="clean-sheet-textarea"
+              rows="12"
+              placeholder="录音转写文字…"
             ></textarea>
+          </div>
 
-            <div class="tweak-row">
-              <input
-                id="reviseDraftInput"
-                type="text"
-                class="wf-input"
-                placeholder="保持当前语气微调此稿（如：再口语一点 / 缩到 200 字 / 换第一句钩子）"
-              />
-              <button type="button" id="btnReviseCurrentDraft" class="btn btn-secondary">微调当前稿件</button>
+          <!-- 右对开：总结与提炼要点 -->
+          <div class="split-pane split-pane-right">
+            <div class="pane-bar">
+              <div class="pane-title-group">
+                <h3>总结与要点</h3>
+                <span id="kpCountBadge" class="count-pill count-pill-amber">0 条要点</span>
+              </div>
+              <button type="button" id="btnToggleAllKps" class="text-action-btn">全选</button>
             </div>
 
-            <div class="wf-output-foot">
-              <div class="btn-group">
-                <button type="button" id="btnCopyDraft" class="btn btn-primary">📋 一键复制此篇逐字稿</button>
-                <button type="button" id="btnSaveDraftManual" class="btn btn-secondary">💾 保存手改</button>
-                <button type="button" id="btnDownloadDraftTxt" class="btn btn-secondary">⬇️ 下载 .txt</button>
+            <div class="summary-inset-card">
+              <label class="micro-label" for="recSummaryInput">内容总结</label>
+              <textarea
+                id="recSummaryInput"
+                class="summary-textarea"
+                rows="3"
+                placeholder="内容总结…"
+              ></textarea>
+            </div>
+
+            <div class="keypoints-block">
+              <div class="kp-head-row">
+                <span class="micro-label">提炼要点</span>
+                <span id="kpSelectedLabel" class="quiet-meta">已选 0</span>
               </div>
-              <div class="btn-group">
-                <button type="button" id="btnOpenTeleprompter" class="btn btn-ghost">📺 全屏提词器</button>
-                <button type="button" id="btnDeleteCurrentDraft" class="btn btn-danger-ghost btn-sm hidden">删除此版</button>
+              <div id="keypointsContainer" class="keypoints-list"></div>
+              <div class="add-kp-pill">
+                <input id="addKpInput" type="text" placeholder="补充一条要点，回车添加" aria-label="补充要点" />
+                <button type="button" id="btnAddKp">添加</button>
               </div>
             </div>
           </div>
+        </section>
+
+        <!-- 3. 个人语气 Skill 创作坞（#5E5CE6 淡紫承载面：明确区分“语气创作”与上方“客观原文”） -->
+        <section class="tone-studio-dock" aria-label="选择个人语气 Skill 生成逐字稿">
+          <div class="dock-head">
+            <div class="pane-title-group">
+              <span class="tone-dot-violet" aria-hidden="true"></span>
+              <h3>我的语气 Skill</h3>
+              <span id="currentGenSkillBadge" class="violet-pill"></span>
+            </div>
+
+            <div class="capsule-toolbar capsule-toolbar-sm">
+              <label for="uploadSkillFileInput" class="cap-btn" style="cursor:pointer;">
+                <svg viewBox="0 0 18 18" class="ico-14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 12V4M5.8 7.2L9 4l3.2 3.2M3.5 14h11" />
+                </svg>
+                <span>上传 .md/.txt</span>
+                <input id="uploadSkillFileInput" type="file" multiple accept=".md,.txt,.json" hidden />
+              </label>
+              <span class="cap-sep"></span>
+              <button type="button" id="btnOpenNewSkillDrawer" class="cap-btn cap-btn-violet">
+                <span>+ 新建 Skill</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="toneSkillsBar" class="skills-grid"></div>
+
+          <!-- 按需展开：新建 / 编辑语气 Skill 面板 -->
+          <div id="skillEditorDrawer" class="skill-drawer hidden">
+            <div class="skill-drawer-head">
+              <strong id="skillEditorHeading">新建语气 Skill</strong>
+              <button type="button" id="btnCloseSkillDrawer" class="icon-circle-btn icon-circle-sm" aria-label="收起">✕</button>
+            </div>
+            <input type="hidden" id="editSkillId" />
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="editSkillName">Skill 名称</label>
+                <input id="editSkillName" type="text" class="studio-input" placeholder="例如：日常口播语气" />
+              </div>
+              <div>
+                <label class="field-label" for="editSkillTagline">备注（可选）</label>
+                <input id="editSkillTagline" type="text" class="studio-input" placeholder="一句话说明语气特点" />
+              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <label class="field-label" for="editSkillContent">语气规则或代表样稿</label>
+              <textarea
+                id="editSkillContent"
+                class="studio-textarea"
+                rows="5"
+                placeholder="写下你的说话习惯与禁用词；或粘贴 1–2 篇你的样稿点「从样稿提炼」…"
+              ></textarea>
+            </div>
+            <div class="skill-drawer-foot">
+              <label class="check-label">
+                <input type="checkbox" id="chkSetAsMyDefault" checked />
+                <span>设为我的默认语气</span>
+              </label>
+              <div class="btn-group">
+                <button type="button" id="btnDeleteSkill" class="text-danger-btn hidden">删除</button>
+                <button type="button" id="btnDistillSkill" class="capsule-solo-btn">从样稿提炼</button>
+                <button type="button" id="btnSaveSkill" class="btn-primary-solid btn-sm-pad">保存 Skill</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 创作发射条：补充叮嘱 + 实蓝主操作焦点 -->
+          <div class="launch-dock-bar">
+            <input
+              id="genExtraNoteInput"
+              type="text"
+              class="launch-note-input"
+              placeholder="补充要求（可选，如：控制在 240 字内）"
+            />
+            <button type="button" id="btnGenerateNewDraft" class="btn-primary-solid btn-generate-main">
+              <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 2.5l1.6 4.4L15 8.5l-4.4 1.6L9 14.5l-1.6-4.4L3 8.5l4.4-1.6L9 2.5z" />
+              </svg>
+              <span>生成逐字稿</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 4. 成片逐字稿阅读面（修正方舟反例：未生成时不张开空大框占屏，有稿件或生成中才展开！） -->
+        <div id="draftEmptyHint" class="draft-collapsed-hint">
+          <span>尚未生成逐字稿 — 选择上方语气后点击「生成逐字稿」，同一录音可切换不同语气生成多版稿件对比</span>
         </div>
+
+        <section id="draftSectionBox" class="script-result-sheet hidden" aria-label="成片逐字稿">
+          <div class="script-sheet-head">
+            <div class="script-head-left">
+              <h3>逐字稿</h3>
+              <span id="activeDraftSkillPill" class="violet-pill"></span>
+              <span id="draftWordStats" class="quiet-meta">0 字 · 约 0 秒</span>
+            </div>
+
+            <!-- 成组操作胶囊 -->
+            <div class="capsule-toolbar capsule-toolbar-sm" role="group" aria-label="逐字稿操作">
+              <button type="button" id="btnCopyDraft" class="cap-btn cap-btn-primary">复制逐字稿</button>
+              <span class="cap-sep"></span>
+              <button type="button" id="btnSaveDraftManual" class="cap-btn">保存</button>
+              <span class="cap-sep"></span>
+              <button type="button" id="btnDownloadDraftTxt" class="cap-btn">下载 .txt</button>
+              <span class="cap-sep"></span>
+              <button type="button" id="btnOpenTeleprompter" class="cap-btn">提词器</button>
+              <span id="delDraftSep" class="cap-sep hidden"></span>
+              <button type="button" id="btnDeleteCurrentDraft" class="cap-btn cap-btn-danger hidden">删除此版</button>
+            </div>
+          </div>
+
+          <!-- 同录音多语气版本切换胶囊栏 -->
+          <div id="draftTabsBar" class="draft-tabs-bar"></div>
+
+          <div id="draftStreamBar" class="status-ribbon hidden" role="status" aria-live="polite">
+            <span class="blue-pulse"></span>
+            <span id="draftStreamText">正在生成…</span>
+          </div>
+
+          <textarea
+            id="draftEditorBody"
+            class="script-output-textarea"
+            rows="11"
+            placeholder="逐字稿内容…"
+          ></textarea>
+
+          <div class="refine-pill-bar">
+            <input
+              id="reviseDraftInput"
+              type="text"
+              placeholder="输入修改意见微调当前这版稿件（回车直接微调）…"
+            />
+            <button type="button" id="btnReviseCurrentDraft">微调</button>
+          </div>
+        </section>
 
       </section>
-    </div>
+    </main>
   </div>
 
-  <!-- ================= 极简账号登录弹窗（零预填虚构卡片，不同人登录各自独立空白） ================= -->
-  <div id="loginSkillModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <!-- 设置浮层 -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsHeading">
     <div class="modal-card">
       <div class="modal-head">
-        <div>
-          <h3>登录录音写稿工作台</h3>
-          <p class="muted-xs" style="margin:4px 0 0;">
-            输入你的名字进入各自独立的工作台（新账号默认完全空白，自己上传录音与专属语气 Skill；底层统一共用自媒体传播与去 AI 味规范）。
-          </p>
-        </div>
-        <button type="button" id="btnCloseLoginModal" class="btn btn-ghost btn-xs hidden">✕</button>
-      </div>
-      <div class="modal-body">
-        <label class="field-label" for="loginUserNameInput">你的名字 / 登录账号</label>
-        <input
-          id="loginUserNameInput"
-          type="text"
-          class="wf-input"
-          placeholder="输入你的名字（回车直接进入）…"
-          autocomplete="off"
-        />
-      </div>
-      <div class="modal-foot">
-        <button type="button" id="btnConfirmLoginSkill" class="btn btn-primary">进入我的工作台 →</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= 查看统一底层「自媒体传播 Skill」弹窗 ================= -->
-  <div id="basePropagationModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-card-wide">
-      <div class="modal-head">
-        <div>
-          <h3>🏛️ 统一底层：符合自媒体传播的基础写稿 Skill</h3>
-          <p class="muted-xs" style="margin:3px 0 0;">无论上面选谁的个人语气 Skill，底层都统一执行这套自媒体传播与去 AI 味底座</p>
-        </div>
-        <button type="button" id="btnCloseBaseModal" class="btn btn-ghost btn-xs">✕</button>
-      </div>
-      <div id="baseSkillsReadonlyList" class="modal-body base-skills-modal-body"></div>
-      <div class="modal-foot">
-        <button type="button" id="btnDoneBaseModal" class="btn btn-primary btn-sm">知道了</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= 模型与语音网关设置弹窗 ================= -->
-  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>⚙️ 模型与语音转写设置</h3>
-        <button type="button" id="btnCloseSettings" class="btn btn-ghost btn-xs">✕</button>
+        <h3 id="settingsHeading">模型与语音设置</h3>
+        <button type="button" id="btnCloseSettings" class="icon-circle-btn icon-circle-sm" aria-label="关闭设置">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-row-2">
           <div>
             <label class="field-label" for="cfgAdminPass">管理员口令</label>
-            <input id="cfgAdminPass" type="password" class="wf-input" placeholder="默认 matisse888" />
+            <input id="cfgAdminPass" type="password" class="studio-input" placeholder="输入管理员口令" />
           </div>
           <div>
-            <label class="field-label" for="cfgAsrMode">录音转文字引擎</label>
-            <select id="cfgAsrMode" class="wf-input">
-              <option value="auto">自动（优先本机 GPU Whisper，兜底云端）</option>
-              <option value="local_whisper">仅本机免费 Apple Silicon Whisper</option>
-              <option value="cloud_api">仅云端 Whisper API</option>
+            <label class="field-label" for="cfgAsrMode">语音转写</label>
+            <select id="cfgAsrMode" class="studio-input">
+              <option value="auto">自动（优先本机）</option>
+              <option value="local_whisper">仅本机 Whisper</option>
+              <option value="cloud_api">仅云端 API</option>
             </select>
           </div>
         </div>
-        <div style="margin-top:10px;">
-          <label class="field-label" for="cfgBaseUrl">大模型 Base URL</label>
-          <input id="cfgBaseUrl" type="text" class="wf-input" placeholder="https://..." />
+        <div style="margin-top:12px;">
+          <label class="field-label" for="cfgBaseUrl">Base URL</label>
+          <input id="cfgBaseUrl" type="text" class="studio-input" placeholder="https://..." />
         </div>
-        <div class="form-row-2" style="margin-top:10px;">
+        <div class="form-row-2" style="margin-top:12px;">
           <div>
-            <label class="field-label" for="cfgModel">模型名称</label>
-            <input id="cfgModel" type="text" class="wf-input" placeholder="claude-sonnet-4-5 / gemini-2.5-pro" />
+            <label class="field-label" for="cfgModel">模型</label>
+            <input id="cfgModel" type="text" class="studio-input" />
           </div>
           <div>
-            <label class="field-label" for="cfgApiKey">API Key（留空保持不变）</label>
-            <input id="cfgApiKey" type="password" class="wf-input" placeholder="sk-..." />
+            <label class="field-label" for="cfgApiKey">API Key（留空不变）</label>
+            <input id="cfgApiKey" type="password" class="studio-input" placeholder="sk-..." />
           </div>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" id="btnCancelSettings" class="btn btn-secondary btn-sm">取消</button>
-        <button type="button" id="btnSaveSettings" class="btn btn-primary btn-sm">保存设置</button>
+        <button type="button" id="btnCancelSettings" class="capsule-solo-btn">取消</button>
+        <button type="button" id="btnSaveSettings" class="btn-primary-solid btn-sm-pad">保存设置</button>
       </div>
     </div>
   </div>
 
   <!-- 全屏提词器 -->
-  <div id="teleprompterOverlay" class="tp-overlay hidden">
+  <div id="teleprompterOverlay" class="tp-overlay hidden" role="dialog" aria-modal="true" aria-label="全屏提词器">
     <div class="tp-bar">
       <div class="btn-group">
-        <button type="button" id="btnTpPlay" class="btn btn-primary btn-sm">▶ 自动滚屏</button>
+        <button type="button" id="btnTpPlay" class="btn-primary-solid btn-sm-pad">▶ 自动滚屏</button>
         <label class="tp-ctrl">速度 <input id="tpSpeed" type="range" min="1" max="8" value="3" /></label>
         <label class="tp-ctrl">字号 <input id="tpFontSize" type="range" min="28" max="64" value="42" /></label>
       </div>
-      <button type="button" id="btnCloseTp" class="btn btn-secondary btn-sm">退出提词器 ✕</button>
+      <button type="button" id="btnCloseTp" class="capsule-solo-btn">退出 ✕</button>
     </div>
     <div id="tpScrollBox" class="tp-scroll">
       <div id="tpContent" class="tp-content"></div>

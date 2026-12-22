@@ -38,8 +38,11 @@ from server.db import (
     PROJECT_ROOT,
     get_conn,
     get_model_settings,
+    get_session_by_token,
+    login_or_register_user,
     mask_secret,
     now_str,
+    revoke_session_by_token,
     sanitize_workspace_id,
     set_system_setting,
     user_to_workspace_id,
@@ -153,22 +156,26 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write(f"[{datetime.now().strftime('%H:%M:%S')}] {self.address_string()} - {fmt % args}\n")
 
-    def _user_name(self, qs: dict[str, list[str]] | None = None) -> str:
-        raw_hdr = self.headers.get("X-User-Name") or ""
-        if raw_hdr:
-            try:
-                return urllib.parse.unquote(raw_hdr).strip()[:48]
-            except Exception:
-                return raw_hdr.strip()[:48]
-        if qs and qs.get("user"):
-            return (qs["user"][0] or "").strip()[:48]
+    def _extract_token(self, qs: dict[str, list[str]] | None = None) -> str:
+        auth = self.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        if qs and qs.get("token"):
+            return (qs["token"][0] or "").strip()
         return ""
 
+    def _session(self, qs: dict[str, list[str]] | None = None) -> dict[str, Any] | None:
+        return get_session_by_token(self._extract_token(qs))
+
+    def _user_name(self, qs: dict[str, list[str]] | None = None) -> str:
+        sess = self._session(qs)
+        return (sess["username"] if sess else "").strip()
+
     def _ws_id(self, qs: dict[str, list[str]] | None = None) -> str:
-        uname = self._user_name(qs)
-        if uname:
-            ws = user_to_workspace_id(uname)
-            ensure_user_account_initialized(ws, uname)
+        sess = self._session(qs)
+        if sess:
+            ws = sess["workspace_id"]
+            ensure_user_account_initialized(ws, sess["username"])
             return ws
         return "guest_empty"
 
@@ -530,20 +537,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/auth/login":
                 body = self._read_json()
-                uname = (body.get("userName") or "").strip()[:48]
-                if not uname:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请输入你的名字登录"})
-                    return
-                ws_login = user_to_workspace_id(uname)
-                ensure_user_account_initialized(ws_login, uname)
-                self._send_json(
-                    HTTPStatus.OK,
-                    {
-                        "ok": True,
-                        "userName": uname,
-                        "workspaceId": ws_login,
-                    },
-                )
+                uname = (body.get("username") or body.get("userName") or "").strip()
+                pw = body.get("password") or ""
+                mode = (body.get("mode") or "login").strip()
+                auth_res = login_or_register_user(uname, pw, mode=mode)
+                ensure_user_account_initialized(auth_res["workspaceId"], auth_res["userName"])
+                self._send_json(HTTPStatus.OK, {"ok": True, **auth_res})
+                return
+
+            if path == "/api/auth/logout":
+                revoke_session_by_token(self._extract_token())
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            if ws == "guest_empty" and not path.startswith("/api/settings/"):
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录账号"})
                 return
 
             # 0A. Date-Sorted Recording Workbench Endpoints

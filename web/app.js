@@ -1,27 +1,24 @@
-/* Koubo · Per-User Isolated Date-Sorted Recording Workbench (app.js)
- * - 按名字登录各自独立账号：其他人登录进来录音列表与个人语气 Skill 列表一律是干净空的，绝不预塞虚构预设卡；
- * - 「刘量子」登录时自动内置本人真实的《刘量子 · 原声口播语气》Skill；
- * - 同一段录音转文字与客观总结唯一固定，可在自己账号下用不同语气 Skill 生成多版逐字稿对比，底层共享统一的自媒体传播与去 AI 味底座。
- */
+/* Koubo · lipa-ui Calibrated Workbench Controller (app.js) */
 (() => {
-  const LOGIN_USER_KEY = "koubo_v5_login_user";
+  const TOKEN_KEY = "koubo_auth_token_v6";
 
   function getDefaultSkillStorageKey(userName) {
-    return `koubo_v5_def_skill_${encodeURIComponent((userName || "").trim().toLowerCase())}`;
+    return `koubo_def_skill_v6_${encodeURIComponent((userName || "").trim().toLowerCase())}`;
   }
 
   const state = {
-    userName: (localStorage.getItem(LOGIN_USER_KEY) || "").trim(),
-    engineStatus: {},
-    propagationBaseSkills: [],
-    toneSkills: [],
+    token: (localStorage.getItem(TOKEN_KEY) || "").trim(),
+    authMode: "login",
+    userName: "",
 
+    engineStatus: {},
+    toneSkills: [],
     defaultSkillId: null,
     activeGenSkillId: null,
 
     recordings: [],
     searchQuery: "",
-    viewMode: "upload", // "recording" | "upload"
+    viewMode: "upload",
 
     currentRec: null,
     keypoints: [],
@@ -34,6 +31,7 @@
   };
 
   const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
 
   function esc(str) {
     return String(str ?? "")
@@ -53,7 +51,7 @@
   }
 
   function formatFriendlyDateGroup(dateStr) {
-    if (!dateStr) return "未归档日期";
+    if (!dateStr) return "未标日期";
     const t = todayStr();
     const yd = new Date();
     yd.setDate(yd.getDate() - 1);
@@ -73,13 +71,13 @@
     el.className = "toast";
     el.textContent = msg;
     box.appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    setTimeout(() => el.remove(), 3000);
   }
 
   async function api(path, opts = {}) {
     const headers = Object.assign({}, opts.headers || {});
-    if (state.userName) {
-      headers["X-User-Name"] = encodeURIComponent(state.userName);
+    if (state.token) {
+      headers["Authorization"] = `Bearer ${state.token}`;
     }
     if (opts.json !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -87,65 +85,135 @@
     }
     const resp = await fetch(path, Object.assign({}, opts, { headers }));
     const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (resp.status === 401) {
+      showAuthScreen();
+      throw new Error(data.error || "请先登录");
+    }
     if (!resp.ok || data.ok === false) {
       throw new Error(data.error || `请求失败 (${resp.status})`);
     }
     return data;
   }
 
-  // ================= 1. 登录与工作区初始化 =================
+  // ================= 1. 独立全屏登录页与会话管理 =================
+
+  function showAuthScreen() {
+    state.token = "";
+    state.userName = "";
+    localStorage.removeItem(TOKEN_KEY);
+    $("#appShell").classList.add("hidden");
+    $("#authScreen").classList.remove("hidden");
+    $("#authUsername").value = "";
+    $("#authPassword").value = "";
+    $("#authErrorBox").classList.add("hidden");
+    setTimeout(() => $("#authUsername").focus(), 40);
+  }
+
+  function showAppShell() {
+    $("#authScreen").classList.add("hidden");
+    $("#appShell").classList.remove("hidden");
+  }
 
   async function boot() {
     $("#newRecDate").value = todayStr();
-    await refreshWorkbenchData();
-    if (!state.userName) {
-      openLoginModal(true);
+    if (!state.token) {
+      showAuthScreen();
+      return;
     }
-  }
-
-  async function refreshWorkbenchData() {
     try {
       const data = await api("/api/workbench/init");
-      state.engineStatus = data.engineStatus || {};
-      state.propagationBaseSkills = data.propagationBaseSkills || [];
-      state.toneSkills = data.toneSkills || [];
-      state.recordings = data.recordings || [];
-      state.currentRec = null;
-      state.recDrafts = [];
-      state.keypoints = [];
-
-      renderEngineStatus();
-      syncDefaultSkillSelection();
-      renderProfileFooter();
-      renderSidebarDateList();
-      renderToneSkillsBar();
-
-      if (state.userName && state.recordings.length) {
+      if (!data.loggedIn) {
+        showAuthScreen();
+        return;
+      }
+      applyWorkbenchPayload(data);
+      showAppShell();
+      if (state.recordings.length) {
         await selectRecording(state.recordings[0].id);
       } else {
         switchToUploadView();
       }
-    } catch (e) {
-      toast("加载失败：" + e.message);
+    } catch (_) {
+      showAuthScreen();
     }
   }
 
-  function renderEngineStatus() {
-    const pill = $("#engineDotBadge");
-    const txt = $("#engineDotText");
-    if (state.engineStatus.hasApiKey) {
-      pill.classList.add("ok");
-      pill.title = `当前模型：${state.engineStatus.model || "在线"}`;
-      txt.textContent = "已就绪";
-    } else {
-      pill.classList.remove("ok");
-      txt.textContent = "待配Key";
+  function applyWorkbenchPayload(data) {
+    state.userName = data.userName || "";
+    state.engineStatus = data.engineStatus || {};
+    state.toneSkills = data.toneSkills || [];
+    state.recordings = data.recordings || [];
+    state.currentRec = null;
+    state.recDrafts = [];
+    state.keypoints = [];
+
+    syncDefaultSkillSelection();
+    renderProfileFooter();
+    renderSidebarDateList();
+    renderToneSkillsBar();
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    const username = $("#authUsername").value.trim();
+    const password = $("#authPassword").value;
+    const errBox = $("#authErrorBox");
+    errBox.classList.add("hidden");
+
+    if (!username || password.length < 4) {
+      errBox.textContent = "请输入账号和至少 4 位密码";
+      errBox.classList.remove("hidden");
+      return;
     }
+
+    const btn = $("#btnAuthSubmit");
+    btn.disabled = true;
+    try {
+      const resp = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, mode: state.authMode }),
+      });
+      const res = await resp.json().catch(() => ({ ok: false, error: "登录失败" }));
+      if (!resp.ok || res.ok === false) {
+        throw new Error(res.error || "登录失败");
+      }
+
+      state.token = res.token;
+      localStorage.setItem(TOKEN_KEY, state.token);
+
+      const initData = await api("/api/workbench/init");
+      applyWorkbenchPayload(initData);
+      showAppShell();
+
+      if (state.recordings.length) {
+        await selectRecording(state.recordings[0].id);
+      } else {
+        switchToUploadView();
+      }
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      if (state.token) {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${state.token}` },
+        });
+      }
+    } catch (_) {}
+    showAuthScreen();
   }
 
   function syncDefaultSkillSelection() {
     const validIds = new Set(state.toneSkills.map((g) => g.id));
-    let savedDef = state.userName ? Number(localStorage.getItem(getDefaultSkillStorageKey(state.userName)) || 0) : 0;
+    const savedDef = state.userName ? Number(localStorage.getItem(getDefaultSkillStorageKey(state.userName)) || 0) : 0;
     if (savedDef && validIds.has(savedDef)) {
       state.defaultSkillId = savedDef;
     } else {
@@ -167,64 +235,16 @@
   }
 
   function renderProfileFooter() {
-    if (!state.userName) {
-      $("#profileAvatar").textContent = "未";
-      $("#profileNameLabel").textContent = "未登录";
-      $("#profileSkillLabel").textContent = "点击输入名字登录";
-      return;
-    }
     const defSk = state.toneSkills.find((g) => g.id === state.defaultSkillId);
-    $("#profileAvatar").textContent = state.userName.slice(0, 1).toUpperCase();
-    $("#profileNameLabel").textContent = state.userName;
-    $("#profileSkillLabel").textContent = defSk ? `默认语气：${defSk.name}` : "暂未添加个人语气 Skill";
-  }
-
-  function openLoginModal(forceRequired = false) {
-    $("#loginUserNameInput").value = state.userName || "";
-    $("#btnCloseLoginModal").classList.toggle("hidden", forceRequired && !state.userName);
-    $("#loginSkillModal").classList.remove("hidden");
-    setTimeout(() => $("#loginUserNameInput").focus(), 40);
-  }
-
-  async function submitLogin() {
-    const uname = $("#loginUserNameInput").value.trim();
-    if (!uname) {
-      toast("请输入你的名字登录");
-      $("#loginUserNameInput").focus();
-      return;
-    }
-    const btn = $("#btnConfirmLoginSkill");
-    btn.disabled = true;
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userName: uname }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.ok === false) throw new Error(data.error || "登录失败");
-
-      state.userName = data.userName;
-      localStorage.setItem(LOGIN_USER_KEY, state.userName);
-      $("#loginSkillModal").classList.add("hidden");
-      await refreshWorkbenchData();
-      toast(`欢迎，${state.userName}`);
-    } catch (e) {
-      toast(e.message);
-    } finally {
-      btn.disabled = false;
-    }
+    $("#profileAvatar").textContent = (state.userName || "-").slice(0, 1).toUpperCase();
+    $("#profileNameLabel").textContent = state.userName || "-";
+    $("#profileSkillLabel").textContent = defSk ? defSk.name : "未添加个人语气";
   }
 
   // ================= 2. 左侧按日期分组排列录音列表 =================
 
   function renderSidebarDateList() {
     const container = $("#dateGroupedList");
-    if (!state.userName) {
-      container.innerHTML = `<div class="empty-placeholder" style="margin:12px 4px;">请先输入名字登录你的工作台</div>`;
-      return;
-    }
-
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = state.recordings.filter((r) => {
       if (!q) return true;
@@ -237,9 +257,14 @@
     });
 
     if (!filtered.length) {
-      container.innerHTML = `<div class="empty-placeholder" style="margin:12px 4px;">${
-        q ? "没有匹配的录音归档" : "暂无录音，点击上方「+ 上传新录音」开始"
-      }</div>`;
+      container.innerHTML = `
+        <div class="empty-rail-state">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <rect x="11" y="5" width="10" height="15" rx="5" />
+            <path d="M7.5 15.5a8.5 8.5 0 0 0 17 0M16 24v3.5" />
+          </svg>
+          <div>${q ? "无匹配录音" : "暂无录音归档"}</div>
+        </div>`;
       return;
     }
 
@@ -259,13 +284,13 @@
             const isActive = state.viewMode === "recording" && state.currentRec?.id === r.id;
             const metaParts = [];
             if (r.duration_label) metaParts.push(r.duration_label);
-            metaParts.push(`${(r.char_count || 0).toLocaleString()}字`);
+            metaParts.push(`${(r.char_count || 0).toLocaleString()} 字`);
             return `
               <div class="rec-nav-item ${isActive ? "active" : ""}" data-rid="${r.id}">
                 <div class="rec-nav-title">${esc(r.title || "未命名录音")}</div>
                 <div class="rec-nav-meta">
                   <span>${esc(metaParts.join(" · "))}</span>
-                  ${r.draft_count > 0 ? `<span class="draft-cnt-pill">${r.draft_count} 篇稿</span>` : ""}
+                  ${r.draft_count > 0 ? `<span class="draft-cnt-pill">${r.draft_count} 稿</span>` : ""}
                 </div>
               </div>`;
           })
@@ -274,7 +299,7 @@
         return `
           <div class="date-group">
             <div class="date-group-header">
-              <span>📅 ${esc(formatFriendlyDateGroup(dateStr))}</span>
+              <span>${esc(formatFriendlyDateGroup(dateStr))}</span>
               <span>${items.length}</span>
             </div>
             <div class="date-group-items">${itemsHtml}</div>
@@ -299,7 +324,7 @@
     renderSidebarDateList();
   }
 
-  // ================= 3. 上传新录音 -> 转文字 -> 总结要点 + 自动重命名标题 =================
+  // ================= 3. 上传录音 -> 转文字 -> 总结与自动重命名 =================
 
   function switchToUploadView() {
     state.viewMode = "upload";
@@ -307,20 +332,16 @@
     $("#uploadView").classList.remove("hidden");
     $("#recordingView").classList.add("hidden");
     $("#btnCancelUploadView").classList.toggle("hidden", !state.currentRec);
-    $("#wbBreadcrumbText").textContent = state.userName
-      ? `${state.userName}的工作台 · 上传新录音或粘贴文字`
-      : "请先登录工作台";
     renderSidebarDateList();
   }
 
   async function handleNewAudioFiles(fileList) {
-    if (!state.userName) return openLoginModal(true);
     if (!fileList || !fileList.length) return;
     const filesArr = Array.from(fileList);
     const bar = $("#uploadProgressBar");
     const barTxt = $("#uploadProgressText");
     bar.classList.remove("hidden");
-    barTxt.textContent = `第 1 步：正在将 ${filesArr.length} 条录音转化为文字…`;
+    barTxt.textContent = `正在将 ${filesArr.length} 条录音转化为文字…`;
 
     const fd = new FormData();
     fd.append("date", $("#newRecDate").value || todayStr());
@@ -336,7 +357,7 @@
       let firstFinishedId = createdList[0].id;
       for (let i = 0; i < createdList.length; i++) {
         const rec = createdList[i];
-        barTxt.textContent = `第 2 步（${i + 1}/${createdList.length}）：正在总结内容并自动重命名「${rec.orig_filename || rec.title}」…`;
+        barTxt.textContent = `正在总结并自动命名（${i + 1}/${createdList.length}）…`;
         const sumRes = await api(`/api/workbench/recordings/${rec.id}/summarize`, {
           method: "POST",
           json: { keepManualTitle: false },
@@ -349,7 +370,6 @@
 
       bar.classList.add("hidden");
       await selectRecording(firstFinishedId);
-      toast("已完成录音转文字、内容总结与自动重命名归档！");
     } catch (e) {
       bar.classList.add("hidden");
       toast(e.message);
@@ -357,10 +377,9 @@
   }
 
   async function handleCreateFromPastedText() {
-    if (!state.userName) return openLoginModal(true);
     const raw = $("#newPasteTextInput").value.trim();
     if (countChars(raw) < 15) {
-      toast("请粘贴至少 15 字以上的录音文字或会议内容");
+      toast("请输入至少 15 字的文字内容");
       $("#newPasteTextInput").focus();
       return;
     }
@@ -369,7 +388,7 @@
     const btn = $("#btnCreateFromPaste");
     btn.disabled = true;
     bar.classList.remove("hidden");
-    barTxt.textContent = "正在总结要点并自动重命名标题…";
+    barTxt.textContent = "正在总结并自动重命名标题…";
 
     try {
       const cr = await api("/api/workbench/recordings/create-text", {
@@ -391,7 +410,6 @@
       bar.classList.add("hidden");
       if (sumRes.recording) upsertSidebarRecordingMeta(sumRes.recording, 0);
       await selectRecording(rec.id);
-      toast("已自动重命名标题并归入左侧日期栏！");
     } catch (e) {
       bar.classList.add("hidden");
       toast(e.message);
@@ -400,7 +418,7 @@
     }
   }
 
-  // ================= 4. 单条录音工作台（客观唯一总结 + 多语气版本稿件） =================
+  // ================= 4. 单条录音工作台 =================
 
   async function selectRecording(recId) {
     try {
@@ -435,21 +453,28 @@
     }
   }
 
+  function autoFitTextarea(el) {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }
+
   function renderCurrentRecordingHeader() {
     const r = state.currentRec;
     if (!r) return;
-    $("#wbBreadcrumbText").textContent = `${formatFriendlyDateGroup(r.date)} · ${r.title}`;
     $("#recDateInput").value = r.date || todayStr();
-    $("#recTitleInput").value = r.title || "";
-    $("#recOrigFileBadge").textContent = r.orig_filename ? `原文件：${r.orig_filename}` : "文字归档";
-    const durPart = r.duration_label ? `时长 ${r.duration_label} · ` : "";
+    const titleEl = $("#recTitleInput");
+    titleEl.value = r.title || "";
+    autoFitTextarea(titleEl);
+    $("#recOrigFileBadge").textContent = r.orig_filename ? r.orig_filename : "";
+    const durPart = r.duration_label ? `${r.duration_label} · ` : "";
     $("#recStatsBadge").textContent = `${durPart}${(r.char_count || 0).toLocaleString()} 字`;
 
     const playerWrap = $("#audioPlayerWrap");
     const audioEl = $("#recAudioPlayer");
     if (r.has_audio) {
       playerWrap.classList.remove("hidden");
-      audioEl.src = `/api/workbench/recordings/${r.id}/audio?user=${encodeURIComponent(state.userName)}`;
+      audioEl.src = `/api/workbench/recordings/${r.id}/audio?token=${encodeURIComponent(state.token)}`;
     } else {
       audioEl.pause();
       audioEl.removeAttribute("src");
@@ -462,7 +487,9 @@
     if (!r) return;
     $("#recTranscriptInput").value = r.raw_transcript || "";
     $("#trCharBadge").textContent = `${(r.char_count || countChars(r.raw_transcript)).toLocaleString()} 字`;
-    $("#recSummaryInput").value = r.summary || "";
+    const sumEl = $("#recSummaryInput");
+    sumEl.value = r.summary || "";
+    autoFitTextarea(sumEl);
     renderKeypointsList();
   }
 
@@ -471,11 +498,11 @@
     const total = state.keypoints.length;
     const checkedCnt = state.keypoints.filter((k) => k.checked).length;
     $("#kpCountBadge").textContent = `${total} 条要点`;
-    $("#kpSelectedLabel").textContent = `已勾选 ${checkedCnt} / ${total} 条`;
-    $("#btnToggleAllKps").textContent = checkedCnt === total && total > 1 ? "只选第 1 条" : "全选要点";
+    $("#kpSelectedLabel").textContent = `已选 ${checkedCnt} / ${total}`;
+    $("#btnToggleAllKps").textContent = checkedCnt === total && total > 1 ? "只选首条" : "全选";
 
     if (!total) {
-      box.innerHTML = `<div class="empty-placeholder">点击左侧「🔄 重新总结并命名」即可自动提炼核心要点</div>`;
+      box.innerHTML = `<div class="draft-collapsed-hint">暂无提炼要点</div>`;
       return;
     }
 
@@ -485,10 +512,10 @@
         <div class="kp-item ${kp.checked ? "checked" : ""}" data-kpid="${esc(kp.id)}">
           <input type="checkbox" ${kp.checked ? "checked" : ""} aria-label="要点 ${i + 1}" />
           <div class="kp-content">
-            <div class="kp-title">要点 ${i + 1}：${esc(kp.title)}</div>
+            <div class="kp-title"><span class="kp-num-badge">${i + 1}</span>${esc(kp.title)}</div>
             ${kp.detail ? `<div class="kp-detail">${esc(kp.detail)}</div>` : ""}
           </div>
-          <button type="button" class="kp-remove" data-del-kp="${esc(kp.id)}" title="移除要点">✕</button>
+          <button type="button" class="kp-remove" data-del-kp="${esc(kp.id)}" aria-label="移除要点" title="移除">✕</button>
         </div>`
       )
       .join("");
@@ -525,7 +552,7 @@
         state.currentRec = Object.assign({}, state.currentRec, res.recording);
         upsertSidebarRecordingMeta(state.currentRec);
         renderCurrentRecordingHeader();
-        if (!quiet) toast("已保存更新");
+        if (!quiet) toast("已保存");
       }
     } catch (e) {
       toast(e.message);
@@ -536,30 +563,27 @@
     if (!state.currentRec) return;
     const btn = $("#btnAiAutoRename");
     btn.disabled = true;
-    btn.textContent = "命名中…";
     try {
       const res = await api(`/api/workbench/recordings/${state.currentRec.id}/auto-rename`, { method: "POST" });
       if (res.recording) {
         state.currentRec = Object.assign({}, state.currentRec, res.recording);
         upsertSidebarRecordingMeta(state.currentRec);
         renderCurrentRecordingHeader();
-        toast(`已自动重命名为：「${res.title}」`);
+        toast("已更新标题");
       }
     } catch (e) {
       toast(e.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "✨ AI 重新命名";
     }
   }
 
   async function runResummarizeCurrent() {
     if (!state.currentRec) return;
     const raw = $("#recTranscriptInput").value.trim();
-    if (countChars(raw) < 15) return toast("原文过短，无法总结");
+    if (countChars(raw) < 15) return toast("原文过短");
     const btn = $("#btnResummarize");
     btn.disabled = true;
-    btn.textContent = "总结命名中…";
     try {
       const res = await api(`/api/workbench/recordings/${state.currentRec.id}/summarize`, {
         method: "POST",
@@ -576,32 +600,35 @@
         upsertSidebarRecordingMeta(state.currentRec);
         renderCurrentRecordingHeader();
         renderObjectiveBoxes();
-        toast("已重新总结要点并更新标题！");
+        toast("已重新提炼要点");
       }
     } catch (e) {
       toast(e.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "🔄 重新总结并命名";
     }
   }
 
-  // ================= 5. 框 03：个人语气 Skill（仅显示当前登录用户自己的 Skill，新用户默认为空） =================
+  // ================= 5. 个人语气 Skill 创作坞 =================
 
   function renderToneSkillsBar() {
     const grid = $("#toneSkillsBar");
     const activeSk = state.toneSkills.find((g) => g.id === state.activeGenSkillId);
 
     if (!state.toneSkills.length) {
-      $("#currentGenSkillBadge").textContent = "未添加个人语气（使用底层基础传播规范）";
+      $("#currentGenSkillBadge").textContent = "";
       grid.innerHTML = `
-        <div class="empty-placeholder" style="grid-column:1/-1;">
-          你还没有内置自己的语气 Skill —— 点击右上角<strong>「⬆️ 上传本地 Skill (.md/.txt)」</strong>或<strong>「+ 新建我的语气 Skill」</strong>即可添加（可添加多个不同语气，在同一段录音下生成不同稿子）。
+        <div class="skill-empty-state">
+          <svg viewBox="0 0 36 36" width="34" height="34" fill="none" stroke="#5E5CE6" stroke-width="1.8" stroke-linecap="round">
+            <rect x="6" y="7" width="24" height="22" rx="6" />
+            <path d="M12 15h12M12 21h8" />
+          </svg>
+          <div>还没有添加你的个人语气 Skill —— 点击右上角「上传 .md/.txt」或「+ 新建 Skill」即可创建专属语气</div>
         </div>`;
       return;
     }
 
-    $("#currentGenSkillBadge").textContent = activeSk ? `当前选中：${activeSk.name}` : "请选择语气 Skill";
+    $("#currentGenSkillBadge").textContent = activeSk ? activeSk.name : "";
 
     const ordered = [...state.toneSkills].sort((a, b) => {
       if (a.id === state.defaultSkillId) return -1;
@@ -613,20 +640,19 @@
       .map((g) => {
         const isSel = g.id === state.activeGenSkillId;
         const isDef = g.id === state.defaultSkillId;
-        const tagText = isDef ? "★ 我的默认语气" : g.is_preset ? "内置个人语气" : "我的语气 Skill";
         return `
           <div class="skill-card ${isSel ? "selected" : ""}" data-gen-sid="${g.id}">
             <div>
               <div class="skill-card-top">
-                <span class="skill-tag ${isDef ? "my-default" : "mine"}">${esc(tagText)}</span>
-                <span class="skill-sel-text">${isSel ? "✓ 本次使用" : "点击选用"}</span>
+                <span class="skill-tag ${isDef ? "my-default" : ""}">${isDef ? "默认语气" : "我的 Skill"}</span>
+                <span class="skill-sel-text">${isSel ? "✓ 已选" : "选用"}</span>
               </div>
               <div class="skill-card-name">${esc(g.name)}</div>
               <div class="skill-card-desc">${esc(g.tagline || g.tone_keywords || "")}</div>
             </div>
             <div class="skill-card-foot">
               ${!isDef ? `<button type="button" class="skill-edit-btn" data-setdef-sid="${g.id}">设为默认</button>` : ""}
-              <button type="button" class="skill-edit-btn" data-edit-sid="${g.id}">查看/编辑</button>
+              <button type="button" class="skill-edit-btn" data-edit-sid="${g.id}">编辑</button>
             </div>
           </div>`;
       })
@@ -646,7 +672,6 @@
         const sid = Number(btn.dataset.setdefSid);
         state.activeGenSkillId = sid;
         setMyDefaultSkill(sid);
-        toast("已设为你的默认语气 Skill");
       });
     });
 
@@ -663,14 +688,14 @@
     const dr = $("#skillEditorDrawer");
     dr.classList.remove("hidden");
     if (skill) {
-      $("#skillEditorHeading").textContent = `编辑语气 Skill：${skill.name}`;
+      $("#skillEditorHeading").textContent = `编辑：${skill.name}`;
       $("#editSkillId").value = skill.id;
       $("#editSkillName").value = skill.name || "";
       $("#editSkillTagline").value = skill.tagline || "";
       $("#editSkillContent").value = skill.content_md || "";
       $("#btnDeleteSkill").classList.toggle("hidden", Boolean(skill.is_preset));
     } else {
-      $("#skillEditorHeading").textContent = "新建我的个人语气 Skill";
+      $("#skillEditorHeading").textContent = "新建语气 Skill";
       $("#editSkillId").value = "";
       $("#editSkillName").value = "";
       $("#editSkillTagline").value = "";
@@ -681,7 +706,6 @@
   }
 
   async function uploadSkillFiles(fileList) {
-    if (!state.userName) return openLoginModal(true);
     if (!fileList || !fileList.length) return;
     const fd = new FormData();
     for (const f of fileList) fd.append("files", f);
@@ -698,17 +722,16 @@
       }
       renderProfileFooter();
       renderToneSkillsBar();
-      toast(`已导入你的语气 Skill：「${res.created?.[0]?.name || "成功"}」`);
+      toast("已导入语气 Skill");
     } catch (e) {
       toast(e.message);
     }
   }
 
   async function saveSkillFromDrawer() {
-    if (!state.userName) return openLoginModal(true);
     const name = $("#editSkillName").value.trim();
     const content = $("#editSkillContent").value.trim();
-    if (!name || !content) return toast("请填写语气 Skill 名称和规则内容");
+    if (!name || !content) return toast("请填写名称和规则内容");
     const idVal = $("#editSkillId").value ? Number($("#editSkillId").value) : null;
     try {
       const res = await api("/api/genes/save", {
@@ -730,16 +753,15 @@
         renderToneSkillsBar();
       }
       $("#skillEditorDrawer").classList.add("hidden");
-      toast("已保存你的语气 Skill！");
+      toast("已保存语气 Skill");
     } catch (e) {
       toast(e.message);
     }
   }
 
   async function distillSkillFromDrawer() {
-    if (!state.userName) return openLoginModal(true);
     const content = $("#editSkillContent").value.trim();
-    if (content.length < 20) return toast("请先贴入 1–2 篇代表你语气的样稿或写下至少 20 字风格说明");
+    if (content.length < 20) return toast("请输入至少 20 字样稿或说明");
     const btn = $("#btnDistillSkill");
     btn.disabled = true;
     btn.textContent = "提炼中…";
@@ -761,43 +783,51 @@
         renderToneSkillsBar();
       }
       $("#skillEditorDrawer").classList.add("hidden");
-      toast("已从样稿提炼出你的专属语气 Skill！");
+      toast("已提炼保存语气 Skill");
     } catch (e) {
       toast(e.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "✨ 从样稿自动提炼";
+      btn.textContent = "从样稿提炼";
     }
   }
 
-  // ================= 6. 框 04：按不同语气 Skill 生成多版逐字稿 & 标签页切换 =================
+  // ================= 6. 生成与切换逐字稿（按需展开结果面） =================
 
   function getActiveDraft() {
     return state.recDrafts.find((d) => d.id === state.activeDraftId) || null;
   }
 
   function renderDraftsPanel() {
+    const sheet = $("#draftSectionBox");
+    const emptyHint = $("#draftEmptyHint");
     const tabsBar = $("#draftTabsBar");
     const delBtn = $("#btnDeleteCurrentDraft");
+    const delSep = $("#delDraftSep");
     const active = getActiveDraft();
 
-    if (!state.recDrafts.length) {
+    if (!state.recDrafts.length && !state.isStreaming) {
+      sheet.classList.add("hidden");
+      emptyHint.classList.remove("hidden");
       tabsBar.innerHTML = "";
       $("#draftEditorBody").value = "";
-      $("#activeDraftSkillPill").textContent = "尚未生成稿件";
-      $("#draftWordStats").textContent = "0 字 · 约 0 秒";
-      delBtn.classList.add("hidden");
       return;
     }
 
-    delBtn.classList.remove("hidden");
+    emptyHint.classList.add("hidden");
+    sheet.classList.remove("hidden");
+
+    const hasSaved = state.recDrafts.length > 0;
+    delBtn.classList.toggle("hidden", !hasSaved);
+    delSep.classList.toggle("hidden", !hasSaved);
+
     tabsBar.innerHTML = state.recDrafts
       .map((d) => {
         const isAct = d.id === state.activeDraftId;
         return `
           <button type="button" class="draft-tab-btn ${isAct ? "active" : ""}" data-did="${d.id}">
-            <span>🗣️ ${esc(d.gene_label || "基础传播规范")}</span>
-            <span class="draft-tab-sub">${d.char_count || countChars(d.body_text)}字</span>
+            <span>${esc(d.gene_label || "默认成稿")}</span>
+            <span class="draft-tab-sub">${d.char_count || countChars(d.body_text)} 字</span>
           </button>`;
       })
       .join("");
@@ -809,9 +839,9 @@
       });
     });
 
-    if (active) {
+    if (active && !state.isStreaming) {
       $("#draftEditorBody").value = active.body_text || "";
-      $("#activeDraftSkillPill").textContent = `语气：${active.gene_label || "基础规范"}`;
+      $("#activeDraftSkillPill").textContent = active.gene_label || "";
       updateDraftStatsDisplay();
     }
   }
@@ -829,7 +859,7 @@
     const revisePrev = isRevise ? $("#draftEditorBody").value.trim() : "";
     const reviseInst = isRevise ? $("#reviseDraftInput").value.trim() : "";
     if (isRevise && (!revisePrev || !reviseInst)) {
-      toast("请输入你对当前稿件的微调要求");
+      toast("请输入修改意见");
       $("#reviseDraftInput").focus();
       return;
     }
@@ -843,27 +873,29 @@
     const pointsToUse = checkedKps.length ? checkedKps : state.keypoints;
 
     state.isStreaming = true;
+    renderDraftsPanel(); // 立即展开成稿面并进入流式生成态
     $("#btnGenerateNewDraft").disabled = true;
     $("#btnReviseCurrentDraft").disabled = true;
     $("#draftStreamBar").classList.remove("hidden");
 
     const chosenSk = state.toneSkills.find((g) => g.id === skillIdsToUse[0]);
-    $("#draftStreamText").textContent = `正在按「${chosenSk?.name || "底层自媒体传播规范"}」撰写逐字稿…`;
+    $("#activeDraftSkillPill").textContent = chosenSk ? chosenSk.name : "";
+    $("#draftStreamText").textContent = chosenSk ? `正在按「${chosenSk.name}」生成…` : "正在生成逐字稿…";
     if (!isRevise) $("#draftEditorBody").value = "";
     $("#draftSectionBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
     try {
-      const headers = { "Content-Type": "application/json" };
-      if (state.userName) headers["X-User-Name"] = encodeURIComponent(state.userName);
-
       const resp = await fetch("/api/workflow/generate-stream", {
         method: "POST",
-        headers,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${state.token}`,
+        },
         body: JSON.stringify({
           recordingId: state.currentRec.id,
           targetDraftId: isRevise && curDraft ? curDraft.id : null,
           geneIds: skillIdsToUse,
-          title: state.currentRec.title || "口播逐字稿",
+          title: state.currentRec.title || "逐字稿",
           summary: $("#recSummaryInput").value.trim(),
           selectedPoints: pointsToUse,
           transcript: $("#recTranscriptInput").value.trim(),
@@ -873,6 +905,10 @@
         }),
       });
 
+      if (resp.status === 401) {
+        showAuthScreen();
+        throw new Error("登录已过期，请重新登录");
+      }
       if (!resp.ok || !resp.body) {
         const err = await resp.json().catch(() => ({}));
         throw new Error(err.error || `生成失败 (${resp.status})`);
@@ -915,10 +951,8 @@
               else state.recDrafts.unshift(saved);
               state.activeDraftId = saved.id;
               upsertSidebarRecordingMeta(state.currentRec, state.recDrafts.length);
-              renderDraftsPanel();
             }
             if (isRevise) $("#reviseDraftInput").value = "";
-            toast(`已生成「${saved?.gene_label || "新版本"}」逐字稿！`);
           } else if (ev === "error") {
             throw new Error(payload.error || "生成中断");
           }
@@ -931,14 +965,25 @@
       $("#btnGenerateNewDraft").disabled = false;
       $("#btnReviseCurrentDraft").disabled = false;
       $("#draftStreamBar").classList.add("hidden");
+      renderDraftsPanel();
     }
   }
 
   // ================= 7. 事件绑定 =================
 
   function bindEvents() {
+    $$(".auth-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        $$(".auth-tab").forEach((t) => t.classList.toggle("active", t === tab));
+        state.authMode = tab.dataset.amode;
+        $("#btnAuthSubmit").textContent = state.authMode === "register" ? "注册并登录" : "登录";
+        $("#authErrorBox").classList.add("hidden");
+      });
+    });
+    $("#authForm").addEventListener("submit", handleAuthSubmit);
+    $("#btnLogout").addEventListener("click", handleLogout);
+
     $("#btnNewRecordingView").addEventListener("click", switchToUploadView);
-    $("#btnTopUploadQuick").addEventListener("click", switchToUploadView);
     $("#btnCancelUploadView").addEventListener("click", () => {
       if (state.currentRec) {
         state.viewMode = "recording";
@@ -947,50 +992,11 @@
         renderSidebarDateList();
       }
     });
-
     $("#sidebarSearchInput").addEventListener("input", (e) => {
       state.searchQuery = e.target.value;
       renderSidebarDateList();
     });
 
-    // 登录与切换账号
-    $("#btnSwitchProfile").addEventListener("click", () => openLoginModal(false));
-    $("#btnCloseLoginModal").addEventListener("click", () => {
-      if (state.userName) $("#loginSkillModal").classList.add("hidden");
-    });
-    $("#btnConfirmLoginSkill").addEventListener("click", submitLogin);
-    $("#loginUserNameInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        submitLogin();
-      }
-    });
-
-    // 查看统一底层自媒体传播 Skill
-    function formatSimpleMd(str) {
-      return esc(str)
-        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-        .replace(/`([^`]+)`/g, "<code>$1</code>");
-    }
-    $("#btnViewBasePropagation").addEventListener("click", () => {
-      $("#baseSkillsReadonlyList").innerHTML = state.propagationBaseSkills
-        .filter((b) => b.is_enabled)
-        .map(
-          (b) => `
-          <div class="base-skill-read-card">
-            <h4>🏛️ ${esc(b.name)}</h4>
-            <div class="muted-xs">${esc(b.description)}</div>
-            <pre>${formatSimpleMd(b.content_md)}</pre>
-          </div>`
-        )
-        .join("");
-      $("#basePropagationModal").classList.remove("hidden");
-    });
-    const closeBaseModal = () => $("#basePropagationModal").classList.add("hidden");
-    $("#btnCloseBaseModal").addEventListener("click", closeBaseModal);
-    $("#btnDoneBaseModal").addEventListener("click", closeBaseModal);
-
-    // 上传录音拖拽区 & 粘贴文字归档
     const drop = $("#newAudioDropzone");
     const audInp = $("#newAudioInput");
     audInp.addEventListener("change", () => {
@@ -1014,9 +1020,9 @@
     });
     $("#btnCreateFromPaste").addEventListener("click", handleCreateFromPastedText);
 
-    // 录音标题重命名、日期修改、AI重命名、删除
+    $("#recTitleInput").addEventListener("input", (e) => autoFitTextarea(e.target));
     $("#recTitleInput").addEventListener("change", () => {
-      const val = $("#recTitleInput").value.trim();
+      const val = $("#recTitleInput").value.replace(/\s+/g, " ").trim();
       if (val && state.currentRec && val !== state.currentRec.title) {
         saveRecordingFields({ title: val }, false);
       }
@@ -1036,7 +1042,7 @@
     $("#btnAiAutoRename").addEventListener("click", runAiAutoRename);
     $("#btnDeleteRecording").addEventListener("click", async () => {
       if (!state.currentRec) return;
-      if (!confirm(`确定删除录音「${state.currentRec.title}」及其全部逐字稿吗？`)) return;
+      if (!confirm(`确定删除「${state.currentRec.title}」吗？`)) return;
       try {
         const delId = state.currentRec.id;
         await api(`/api/workbench/recordings/${delId}/delete`, { method: "POST" });
@@ -1044,23 +1050,22 @@
         state.currentRec = null;
         if (state.recordings.length) await selectRecording(state.recordings[0].id);
         else switchToUploadView();
-        toast("已删除该条录音");
       } catch (e) {
         toast(e.message);
       }
     });
 
-    // 框 01 & 框 02
     $("#btnCopyTranscript").addEventListener("click", async () => {
       const t = $("#recTranscriptInput").value.trim();
       if (!t) return toast("原文为空");
       await navigator.clipboard.writeText(t);
-      toast("已复制录音原文");
+      toast("已复制原文");
     });
     $("#btnSaveTranscript").addEventListener("click", () => {
       saveRecordingFields({ raw_transcript: $("#recTranscriptInput").value.trim() }, false);
     });
     $("#btnResummarize").addEventListener("click", runResummarizeCurrent);
+    $("#recSummaryInput").addEventListener("input", (e) => autoFitTextarea(e.target));
     $("#recSummaryInput").addEventListener("change", () => {
       saveRecordingFields({ summary: $("#recSummaryInput").value.trim() }, true);
     });
@@ -1089,7 +1094,6 @@
       }
     });
 
-    // 框 03：个人语气 Skill 上传、新建、保存、提炼、删除
     $("#uploadSkillFileInput").addEventListener("change", (e) => {
       if (e.target.files.length) uploadSkillFiles(e.target.files);
       e.target.value = "";
@@ -1104,7 +1108,7 @@
     $("#btnDistillSkill").addEventListener("click", distillSkillFromDrawer);
     $("#btnDeleteSkill").addEventListener("click", async () => {
       const sid = Number($("#editSkillId").value || 0);
-      if (!sid || !confirm("确定删除该自定义语气 Skill 吗？")) return;
+      if (!sid || !confirm("确定删除此 Skill 吗？")) return;
       try {
         const res = await api(`/api/genes/${sid}/delete`, { method: "POST" });
         state.toneSkills = res.genes || [];
@@ -1112,13 +1116,11 @@
         renderProfileFooter();
         renderToneSkillsBar();
         $("#skillEditorDrawer").classList.add("hidden");
-        toast("已删除该语气 Skill");
       } catch (e) {
         toast(e.message);
       }
     });
 
-    // 框 04
     $("#btnGenerateNewDraft").addEventListener("click", () => generateDraftForRecording({ isRevise: false }));
     $("#btnReviseCurrentDraft").addEventListener("click", () => generateDraftForRecording({ isRevise: true }));
     $("#reviseDraftInput").addEventListener("keydown", (e) => {
@@ -1131,15 +1133,15 @@
 
     $("#btnCopyDraft").addEventListener("click", async () => {
       const txt = $("#draftEditorBody").value.trim();
-      if (!txt) return toast("暂无逐字稿可复制");
+      if (!txt) return toast("暂无逐字稿");
       await navigator.clipboard.writeText(txt);
-      toast("已复制当前版本逐字稿！");
+      toast("已复制逐字稿");
     });
 
     $("#btnSaveDraftManual").addEventListener("click", async () => {
       const cur = getActiveDraft();
       const txt = $("#draftEditorBody").value.trim();
-      if (!cur || !txt) return toast("暂无已生成的稿件可保存");
+      if (!cur || !txt) return;
       try {
         const res = await api(`/api/drafts/${cur.id}/save`, {
           method: "POST",
@@ -1150,7 +1152,7 @@
           if (idx !== -1) state.recDrafts.splice(idx, 1, res.draft);
           renderDraftsPanel();
         }
-        toast("已保存该版逐字稿修改");
+        toast("已保存");
       } catch (e) {
         toast(e.message);
       }
@@ -1158,7 +1160,7 @@
 
     $("#btnDownloadDraftTxt").addEventListener("click", () => {
       const txt = $("#draftEditorBody").value.trim();
-      if (!txt) return toast("暂无内容可下载");
+      if (!txt) return;
       const cur = getActiveDraft();
       const fname = `${(state.currentRec?.title || "逐字稿").slice(0, 24)}_${(cur?.gene_label || "成稿").slice(0, 12)}.txt`;
       const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
@@ -1172,23 +1174,21 @@
 
     $("#btnDeleteCurrentDraft").addEventListener("click", async () => {
       const cur = getActiveDraft();
-      if (!cur || !confirm(`确定删除「${cur.gene_label}」这一版逐字稿吗？`)) return;
+      if (!cur || !confirm("确定删除此版逐字稿吗？")) return;
       try {
         await api(`/api/drafts/${cur.id}/delete`, { method: "POST" });
         state.recDrafts = state.recDrafts.filter((x) => x.id !== cur.id);
         state.activeDraftId = state.recDrafts[0]?.id || null;
         if (state.currentRec) upsertSidebarRecordingMeta(state.currentRec, state.recDrafts.length);
         renderDraftsPanel();
-        toast("已删除该版逐字稿");
       } catch (e) {
         toast(e.message);
       }
     });
 
-    // 全屏提词器
     $("#btnOpenTeleprompter").addEventListener("click", () => {
       const txt = $("#draftEditorBody").value.trim();
-      if (!txt) return toast("请先生成逐字稿");
+      if (!txt) return toast("暂无逐字稿");
       $("#tpContent").textContent = txt;
       $("#teleprompterOverlay").classList.remove("hidden");
     });
@@ -1204,7 +1204,6 @@
       else startTpScroll();
     });
 
-    // 模型设置弹窗
     $("#btnOpenSettings").addEventListener("click", () => {
       $("#cfgBaseUrl").value = state.engineStatus.baseUrl || "";
       $("#cfgModel").value = state.engineStatus.model || "";
@@ -1217,7 +1216,7 @@
     $("#btnCancelSettings").addEventListener("click", closeSettings);
     $("#btnSaveSettings").addEventListener("click", async () => {
       try {
-        const res = await api("/api/settings/model", {
+        await api("/api/settings/model", {
           method: "POST",
           json: {
             adminPasscode: $("#cfgAdminPass").value.trim(),
@@ -1227,15 +1226,27 @@
             apiKey: $("#cfgApiKey").value.trim(),
           },
         });
-        state.engineStatus.hasApiKey = res.hasApiKey;
         state.engineStatus.baseUrl = $("#cfgBaseUrl").value.trim();
         state.engineStatus.model = $("#cfgModel").value.trim();
         state.engineStatus.asrMode = $("#cfgAsrMode").value;
-        renderEngineStatus();
         closeSettings();
-        toast("设置已保存");
+        toast("已保存");
       } catch (e) {
         toast(e.message);
+      }
+    });
+
+    // Escape 关闭浮层（qa-checklist.md 键盘可达要求）
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (!$("#settingsModal").classList.contains("hidden")) closeSettings();
+        if (!$("#teleprompterOverlay").classList.contains("hidden")) {
+          stopTpScroll();
+          $("#teleprompterOverlay").classList.add("hidden");
+        }
+        if (!$("#skillEditorDrawer").classList.contains("hidden")) {
+          $("#skillEditorDrawer").classList.add("hidden");
+        }
       }
     });
   }

@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -204,6 +206,23 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_drafts_ws ON drafts(workspace_id, id DESC);
+
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                username TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             """
         )
         # Backward-compatible column migrations for existing studio_v2.db
@@ -277,3 +296,83 @@ def mask_secret(s: str) -> str:
     if len(s) <= 8:
         return "*" * len(s)
     return f"{s[:4]}••••••{s[-4:]}"
+
+
+def hash_password(password: str, salt: str | None = None) -> str:
+    use_salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), use_salt.encode("utf-8"), 120_000)
+    return f"{use_salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    if "$" not in (stored or ""):
+        return False
+    salt, _ = stored.split("$", 1)
+    expected = hash_password(password, salt=salt)
+    return hmac.compare_digest(expected, stored)
+
+
+def login_or_register_user(username: str, password: str, mode: str = "login") -> dict[str, Any]:
+    clean_name = re.sub(r"\s+", " ", (username or "").strip())[:48]
+    if not clean_name:
+        raise ValueError("请输入账号名称")
+    if len(password or "") < 4:
+        raise ValueError("密码至少输入 4 位")
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_name,)).fetchone()
+        if mode == "register" and row:
+            raise ValueError("该账号已存在，请直接登录")
+
+        if row:
+            if not verify_password(password, row["password_hash"]):
+                raise ValueError("密码不正确")
+            uid = int(row["id"])
+            disp = row["display_name"]
+            ws = row["workspace_id"]
+        else:
+            ws = user_to_workspace_id(clean_name)
+            pw_hash = hash_password(password)
+            cur = conn.execute(
+                """
+                INSERT INTO users(username, display_name, password_hash, workspace_id, created_at)
+                VALUES(?, ?, ?, ?, ?)
+                """,
+                (clean_name, clean_name, pw_hash, ws, now_str()),
+            )
+            uid = int(cur.lastrowid)
+            disp = clean_name
+
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            """
+            INSERT INTO auth_sessions(token, user_id, username, workspace_id, created_at)
+            VALUES(?, ?, ?, ?, ?)
+            """,
+            (token, uid, disp, ws, now_str()),
+        )
+
+    return {
+        "token": token,
+        "userId": uid,
+        "userName": disp,
+        "workspaceId": ws,
+        "isNewUser": row is None,
+    }
+
+
+def get_session_by_token(token: str | None) -> dict[str, Any] | None:
+    tok = (token or "").strip()
+    if len(tok) < 16:
+        return None
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM auth_sessions WHERE token = ?", (tok,)).fetchone()
+        return dict(row) if row else None
+
+
+def revoke_session_by_token(token: str | None) -> None:
+    tok = (token or "").strip()
+    if not tok:
+        return
+    with get_conn() as conn:
+        conn.execute("DELETE FROM auth_sessions WHERE token = ?", (tok,))
