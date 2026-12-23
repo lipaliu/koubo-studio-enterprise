@@ -1,72 +1,82 @@
-# Koubo Studio｜录音归档与多语气 Skill 写稿工作台
+# Koubo Studio Enterprise｜团队录音归档与多语气 Skill 口播写稿工作台
 
-面向团队日常使用的**「左侧按日期排列录音归档 + 录音转文字 + 客观总结与自动重命名标题 + 多人多语气 Skill 生成逐字稿」**工作台。
-
-核心机制分为两层：
-1. **客观事实层（同一段录音完全一致）**：上传录音（或粘贴文字）→ 自动转化为文字 → 客观总结内容并提炼核心要点 → **AI 根据录音内容自动重命名标题**，按日期归档在最左侧列表。
-2. **多语气出稿层（同一段录音可选不同语气 Skill 生成不同稿子）**：
-   - **统一底层（所有人共用）**：系统底层内置同一套符合自媒体传播规律的基础写稿 Skill（黄金前 3 秒明牌抓人 + 五层去 AI 味规范 + 口播节奏控场）。
-   - **个人语气 Skill（按名字登录各自独立，默认空白）**：输入名字登录各自独立账号——不同的人登录进去，录音列表与个人语气 Skill 列表一律是干净空的（自己上传录音、自己上传或新建自己的语气 Skill，绝不预塞虚构人设卡）；`刘量子` 登录时自动内置《刘量子 · 原声口播语气》。同一段录音的客观总结不变，可在自己账号下切换不同语气 Skill 生成多版不同逐字稿并排对比。
-
-同一个服务里还带了 **AI 日报封面套件**，路径是 `/cover-kit/`。
+面向团队内部使用的**「按月份/日期折叠录音归档 + 录音转文字与会议要点总结 + 自媒体三色口播选题挖掘 + 每人独立语气 Skill 与多引擎并行出稿 + 后台统一发号管理」**工作台。
 
 ---
 
-## 一、本地启动
+## 一、核心设计机制
+
+1. **后台统一发号 · 不开放公开注册（每账户 100% 独立空白隔离）**
+   - 关闭外部自助注册，仅管理员在**「团队用户管理」**后台开通的账号可登录（支持单个发号、按行批量发号、一键复制微信/飞书账号通知卡、编辑部门角色、重置密码、一键停用即刻吊销在线会话、删除账号）。
+   - 所有登录成员均可在左下角点击 **「改密」** 自助修改自己的密码。
+   - **严格私有隔离**：新发放的团队成员首次登录时，**录音库为空、个人语气 Skill 列表也完全为空（0 个 Skill）**——每位成员各自上传录音、上传或新建自己的 `.md / .txt` 语气 Skill，跨账号零可见、零串台。
+2. **两级折叠日期归档与总库全文索引**
+   - 左侧支持拖拽调宽与一键收起，按 **「月份 ▾ → 日期 ▾ → 条目（`YYYYMMDD - 标题`）」** 两级折叠归档，支持月份胶囊快跳、状态快筛（`全部 / 已出稿 / 有音频`）、就地增删改名与批量改期/删除。
+   - 内置 **「总库索引」** 全宽管理台，支持跨标题、会议纪要、完整转写原文与口播选题的全文秒搜。
+3. **录音转文字 → 会议要点 → 三色多选口播选题 → 多引擎并行逐字稿**
+   - **录音转文字 & 会议要点**：支持 `.m4a / .mp3 / .wav / .mp4 / .srt / .txt`（Apple Silicon Mac 优先走本地 `mlx-whisper` + `ffmpeg/afconvert` 免费转写并自动转简体；Linux 服务器可走云端 Whisper 兼容接口），自动提炼会议摘要、核心要点并按内容自动重命名标题。
+   - **自媒体三色口播选题（支持多选）**：从会议要点提炼带标题、3 秒钩子、金句与切口的口播选题，按 **流量（冰川蓝框）/ 人设（梅子靛紫框）/ 变现（琥珀香槟金框）** 分色框选，支持勾选多个选题「逐题独立批量出稿」或「多题合写一篇」。
+   - **双层 Skill 融合 & 多引擎并行出稿**：底层自动运行统一的自媒体传播底座（黄金 3 秒明牌短钩 + Humanizer 五层去 AI 味规范），上层叠加当前账号选中的个人语气 Skill；支持 **`300–500 字` / `1000 字以上`** 篇幅切换，以及同时勾选 **`Claude` / `Doubao Seed 2.1` / `Gemini 4`** 等多个生成引擎并行流式出稿对比。
+
+同一服务还内置了独立 **AI 日报封面套件**，访问路径为 `/cover-kit/`。
+
+---
+
+## 二、本地启动
 
 ```bash
 ./start.sh
-# 打开 http://127.0.0.1:18790
+# 浏览器打开 http://127.0.0.1:18790
 ```
 
-服务端只用 Python 3.12 标准库，不需要 `pip install`。在 Apple Silicon Mac 上，如果装了 `mlx-whisper`，可以免费在本地转写语音（见 `requirements.txt`）。
+- 服务端仅依赖 Python 3.12 标准库即可启动。
+- 在 Apple Silicon Mac 上若安装了 `mlx-whisper`、`ffmpeg`（或 `imageio-ffmpeg`）与 `opencc-python-reimplemented`（见 `requirements.txt`），可直接免费本地 GPU 转写 `.m4a / .mp3 / .wav`。
 
-## 二、服务器部署（给研发）
+---
+
+## 三、服务器部署
 
 ### 方式 A：Docker（推荐）
 
 ```bash
-cp .env.example .env        # 填模型网关地址、API Key、管理员口令
-docker build -t koubo-studio .
-docker run -d --name koubo-studio --env-file .env -p 18790:18790 -v $(pwd)/storage:/app/storage koubo-studio
+cp .env.example .env        # 填写模型网关地址、API Key、初始管理员密码
+docker build -t koubo-studio-enterprise .
+docker run -d --name koubo-studio \
+  --env-file .env \
+  -p 18790:18790 \
+  -v $(pwd)/storage:/app/storage \
+  koubo-studio-enterprise
 ```
 
 ### 方式 B：直接运行
 
 ```bash
-export KOUBO_BASE_URL=... KOUBO_MODEL=... KOUBO_API_KEY=... KOUBO_ADMIN_PASSCODE=...
+export KOUBO_BASE_URL=... KOUBO_MODEL=... KOUBO_API_KEY=... KOUBO_INIT_ADMIN_PASSWORD=...
 PORT=18790 ./start.sh
 ```
 
-### 部署要点
+### 部署与运维说明
 
 | 项目 | 说明 |
 | :--- | :--- |
-| 配置 | 全部通过环境变量注入，见 `.env.example`。环境变量优先于数据库里的设置，所以轮换密钥只要改环境变量再重启服务 |
-| 数据 | SQLite 数据库和上传的录音都在 `storage/` 目录，要挂卷持久化，并纳入备份。这个目录已被 `.gitignore` 排除，不会进仓库 |
-| 语音转写 | Linux 服务器上没有 Apple GPU，请设 `KOUBO_ASR_MODE=cloud_api`，并配置一个兼容 `/v1/audio/transcriptions` 接口的语音服务。不配也能用：直接粘贴文字稿和上传 `.srt` / `.txt` 都不需要语音服务 |
-| 字体 | 封面套件导出 PNG 是在用户浏览器里完成的，服务器不需要字体。Docker 镜像已装 `fonts-noto-cjk`，留给以后在服务端出图用 |
-| 访问控制 | 当前是**免登录**设计：每个浏览器自动分配一个工作区 ID，各自的数据互相隔离。谁能打开这个网址，谁就能用公司的模型额度。只能部署在内网，或者放在公司 VPN 和网关鉴权后面，**不要直接暴露到公网** |
-| 管理员口令 | 修改「原本基础 Skill」和模型配置时需要输入口令。默认口令是 `matisse888`，上线前必须用 `KOUBO_ADMIN_PASSCODE` 改掉 |
-| 反向代理 | 写稿接口用 SSE 流式返回，Nginx 要加 `proxy_buffering off;`，并把 `proxy_read_timeout` 调到 300 秒左右 |
+| 初始管理员 | 空库首次启动时自动初始化唯一管理员账号 `matisseliu`（显示名 `刘量子`），初始密码取环境变量 `KOUBO_INIT_ADMIN_PASSWORD`（未设时默认 `123456`，上线前请务必修改或登录后立即点左下角「改密」） |
+| 数据与隐私隔离 | SQLite 数据库（`storage/studio_v2.db`）与各成员私有音频目录（`storage/workspaces/<workspace_id>/`）均位于 `storage/` 下，已被 `.gitignore` 排除，不会进入 Git 仓库；生产部署请挂载持久化卷并定期备份 |
+| 模型与多引擎配置 | 管理员登录后点击左栏顶部齿轮图标，可配置默认主网关及 `Claude`、`Doubao Seed 2.1`、`Gemini 4` 等多引擎各自的模型 ID、独立 Base URL 与独立 API Key（普通成员不可见） |
+| 语音转写 | Linux 服务器无 Apple GPU，请设置 `KOUBO_ASR_MODE=cloud_api` 并配置兼容 `/v1/audio/transcriptions` 的语音网关；直接粘贴文字或上传 `.srt / .txt` 无需语音服务 |
+| 反向代理 | 写稿接口采用 SSE 流式传输，Nginx 反代请配置 `proxy_buffering off;` 并将 `proxy_read_timeout` 设为 `300s` |
 
-## 三、怎么用（五框串联工作流）
+---
 
-1. **框 01｜上传录音**：首屏直接拖入单段或多段录音（`.m4a / .mp3 / .wav / .mp4 / .srt / .txt`）。
-2. **框 02｜转化为文字**：录音自动转成文字（也可直接粘贴现有文字或手动改错字），并自动流转到下一框。
-3. **框 03｜总结与提炼要点**：自动输出大白话总结与提炼出的核心要点，勾选本次要写进稿子的 1 条或多条要点（也可手动补充）。
-4. **框 04｜内置自己的 Skill**：每个人可上传本地 `SKILL.md / .md / .txt` 或贴入样稿/写规则保存为自己的默认内置 Skill（浏览器自动记住，下次打开默认启用），生成时自动叠加公司底层去 AI 味规范。
-5. **框 05｜成片逐字稿**：一键流式输出干净、可直接照着念的逐字稿，支持一句话微调、一键复制、下载 `.txt` 和全屏提词器。
-
-## 四、代码结构
+## 四、目录结构
 
 | 路径 | 说明 |
 | :--- | :--- |
-| `server/app.py` | HTTP / REST / SSE 服务端，也负责静态资源托管 |
-| `server/skill_engine.py` | Skill 基因解析、炼制、导出，以及双层融合写稿 |
-| `server/asr_engine.py` | 语音转写、说话人区分、当日事件总结、选题识别 |
-| `server/ai_linter.py` | 去 AI 味静态检查 |
-| `server/llm_client.py` | 统一调用 OpenAI 兼容网关和 Gemini，支持流式输出 |
-| `server/db.py`、`server/seed_migration.py` | SQLite 存储、首次启动初始化数据、读取环境变量配置 |
-| `web/` | 写稿工作台前端 |
-| `web/cover-kit/` | AI 日报封面套件。`cover-engine.js` 是可以单独集成进 Mira 的封面引擎，接入方法见 `web/cover-kit/INTEGRATION.md` |
+| `server/app.py` | HTTP / REST / SSE 服务端、登录鉴权、团队用户管理 API 与静态资源托管 |
+| `server/db.py` | SQLite 存储层、用户与会话鉴权（PBKDF2-SHA256）、多引擎配置与工作区统计 |
+| `server/skill_engine.py` | 个人语气 Skill 解析、上传、导出与「底层传播规范 + 个人语气 Skill」双层融合提示词引擎 |
+| `server/asr_engine.py` | 本地 `mlx-whisper` / 云端 ASR 智能转写、会议要点总结、自动命名与三色口播选题挖掘 |
+| `server/ai_linter.py` | Humanizer 去 AI 味静态硬伤检测 |
+| `server/llm_client.py` | OpenAI 兼容网关与 Gemini 统一同步/流式客户端 |
+| `server/seed_migration.py` | 底层传播规范初始化与按用户隔离初始化 |
+| `web/` | 录音写稿工作台与团队用户管理前端（零构建原生 HTML/CSS/JS） |
+| `web/cover-kit/` | AI 日报封面套件（`cover-engine.js` 可独立嵌入 Mira，详见 `web/cover-kit/INTEGRATION.md`） |

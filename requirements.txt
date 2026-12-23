@@ -1,3 +1,5 @@
-# 服务端只用 Python 3.12 标准库，零第三方依赖即可运行。
-# 可选：Apple Silicon Mac 上本地免费语音转写（asrMode=local_whisper / auto）
+# 服务端核心仅使用 Python 3.12 标准库，零第三方依赖即可直接运行。
+# 可选（Apple Silicon Mac 本地免费语音转写 `.m4a/.mp3/.wav` + 自动转简体中文）：
 # mlx-whisper>=0.4 ; sys_platform == "darwin" and platform_machine == "arm64"
+# imageio-ffmpeg>=0.5 ; sys_platform == "darwin"
+# opencc-python-reimplemented>=0.1.7
