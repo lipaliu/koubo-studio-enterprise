@@ -13,7 +13,15 @@
   const state = {
     token: (localStorage.getItem(TOKEN_KEY) || "").trim(),
     authMode: "login",
+    userId: null,
+    loginUsername: "",
     userName: "",
+    userRole: "member",
+    isAdmin: false,
+
+    teamUsers: [],
+    teamSearchQuery: "",
+    teamStatusFilter: "all",
 
     engineStatus: {},
     generationEngines: [],
@@ -176,8 +184,19 @@
   }
 
   function applyWorkbenchPayload(data) {
+    state.userId = data.userId || null;
+    state.loginUsername = data.loginUsername || "";
     state.userName = data.userName || "";
+    state.userRole = data.userRole || "member";
+    state.isAdmin = Boolean(data.isAdmin);
     state.engineStatus = data.engineStatus || {};
+
+    // 按管理员权限显隐「团队管理」与「模型引擎全局设置」入口
+    $("#btnOpenTeamUsers")?.classList.toggle("hidden", !state.isAdmin);
+    $("#btnProfileTeamAdmin")?.classList.toggle("hidden", !state.isAdmin);
+    $("#profileRoleBadge")?.classList.toggle("hidden", !state.isAdmin);
+    $("#btnOpenSettings")?.classList.toggle("hidden", !state.isAdmin);
+    $("#btnOpenEngineConfig")?.classList.toggle("hidden", !state.isAdmin);
     state.generationEngines = Array.isArray(data.generationEngines) && data.generationEngines.length
       ? data.generationEngines
       : [
@@ -398,7 +417,18 @@
     const defSk = state.toneSkills.find((g) => g.id === state.defaultSkillId);
     $("#profileAvatar").textContent = (state.userName || "-").slice(0, 1).toUpperCase();
     $("#profileNameLabel").textContent = state.userName || "-";
-    $("#profileSkillLabel").textContent = defSk ? defSk.name : "未添加个人语气";
+    const skEl = $("#profileSkillLabel");
+    if (defSk) {
+      skEl.textContent = defSk.name;
+      skEl.style.cursor = "default";
+      skEl.title = `当前默认语气 Skill：${defSk.name}`;
+      skEl.onclick = null;
+    } else {
+      skEl.textContent = "未添加个人语气 · 点击上传";
+      skEl.style.cursor = "pointer";
+      skEl.title = "点击从本地导入你的 .md / .txt 语气 Skill";
+      skEl.onclick = () => $("#uploadSkillFileInput")?.click();
+    }
   }
 
   // ================= 2. 左侧两级可折叠目录树（月份 -> 日期 -> 条目）+ 快筛与就地增减 =================
@@ -839,12 +869,259 @@
 
   function switchToLibraryView() {
     state.viewMode = "library";
+    $("#teamUsersView").classList.add("hidden");
     $("#uploadView").classList.add("hidden");
     $("#recordingView").classList.add("hidden");
     $("#libraryView").classList.remove("hidden");
     if (!$("#libTargetDateInput").value) $("#libTargetDateInput").value = todayStr();
     renderLibraryView();
     renderSidebarDateList();
+  }
+
+  // ================= 2C. 管理员专属：团队用户管理后台 (#teamUsersView) =================
+
+  function genReadablePassword(len = 8) {
+    const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let out = "";
+    for (let i = 0; i < len; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  }
+
+  function formatIssuedNoticeText(items) {
+    const baseUrl = window.location.origin;
+    if (items.length === 1) {
+      const it = items[0];
+      return [
+        "【录音写稿工作台 · 团队账号开通】",
+        `登录地址：${baseUrl}`,
+        `成员姓名：${it.displayName || it.username}${it.department ? `（${it.department}）` : ""}`,
+        `登录账号：${it.username}`,
+        `登录密码：${it.password}`,
+        "提示：首次登录后可点击左下角「改密」修改为自己的密码。",
+      ].join("\n");
+    }
+    const lines = [
+      `【录音写稿工作台 · 批量发放账号清单（共 ${items.length} 人）】`,
+      `登录地址：${baseUrl}`,
+      "----------------------------------------",
+    ];
+    items.forEach((it, idx) => {
+      lines.push(
+        `${idx + 1}. ${it.displayName || it.username}${it.department ? ` [${it.department}]` : ""} ｜ 账号：${it.username} ｜ 初始密码：${it.password}`
+      );
+    });
+    lines.push("----------------------------------------");
+    lines.push("提示：每位成员工作区与个人 Skill 独立隔离，登录后可在左下角「改密」自行修改密码。");
+    return lines.join("\n");
+  }
+
+  function showIssuedCredentialsBanner(items) {
+    const box = $("#issuedCredsBox");
+    const pre = $("#issuedCredsPre");
+    if (!box || !pre || !items.length) return;
+    pre.textContent = formatIssuedNoticeText(items);
+    box.classList.remove("hidden");
+  }
+
+  async function switchToTeamUsersView() {
+    if (!state.isAdmin) return toast("仅管理员可进入团队用户管理后台");
+    state.viewMode = "team_users";
+    $("#uploadView").classList.add("hidden");
+    $("#recordingView").classList.add("hidden");
+    $("#libraryView").classList.add("hidden");
+    $("#teamUsersView").classList.remove("hidden");
+    renderSidebarDateList();
+    await reloadTeamUsersList();
+  }
+
+  async function reloadTeamUsersList() {
+    try {
+      const res = await api("/api/admin/users");
+      state.teamUsers = res.users || [];
+      renderTeamUsersView();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function renderTeamUsersView() {
+    const all = state.teamUsers || [];
+    const activeCnt = all.filter((u) => (u.status || "active") === "active").length;
+    const adminCnt = all.filter((u) => u.role === "admin").length;
+
+    // 按 workspace_id 去重汇总全团队累计录音与成稿
+    const seenWs = new Set();
+    let teamRecSum = 0;
+    let teamDraftSum = 0;
+    all.forEach((u) => {
+      if (u.workspace_id && !seenWs.has(u.workspace_id)) {
+        seenWs.add(u.workspace_id);
+        teamRecSum += Number(u.recording_count || 0);
+        teamDraftSum += Number(u.draft_count || 0);
+      }
+    });
+
+    const statsGrid = $("#teamStatsGrid");
+    if (statsGrid) {
+      statsGrid.innerHTML = `
+        <div class="team-stat-card">
+          <div class="team-stat-val">${all.length}</div>
+          <div class="team-stat-lbl">已发放团队账号</div>
+        </div>
+        <div class="team-stat-card">
+          <div class="team-stat-val" style="color:#157347;">${activeCnt}</div>
+          <div class="team-stat-lbl">正常启用中</div>
+        </div>
+        <div class="team-stat-card">
+          <div class="team-stat-val" style="color:var(--violet);">${adminCnt}</div>
+          <div class="team-stat-lbl">管理员账号</div>
+        </div>
+        <div class="team-stat-card">
+          <div class="team-stat-val" style="color:var(--blue);">${teamRecSum} / ${teamDraftSum}</div>
+          <div class="team-stat-lbl">团队累计录音 / 成稿</div>
+        </div>`;
+    }
+
+    const q = state.teamSearchQuery.trim().toLowerCase();
+    const filtered = all.filter((u) => {
+      const st = u.status || "active";
+      if (state.teamStatusFilter !== "all" && st !== state.teamStatusFilter) return false;
+      if (!q) return true;
+      return (
+        (u.username || "").toLowerCase().includes(q) ||
+        (u.display_name || "").toLowerCase().includes(q) ||
+        (u.department || "").toLowerCase().includes(q)
+      );
+    });
+
+    const tbody = $("#teamUsersTableBody");
+    if (!tbody) return;
+
+    tbody.innerHTML = filtered
+      .map((u) => {
+        const isSelf = u.id === state.userId;
+        const isActive = (u.status || "active") === "active";
+        const isAdm = u.role === "admin";
+        const initial = ((u.display_name || u.username || "-").trim().slice(0, 1) || "-").toUpperCase();
+        return `
+          <tr>
+            <td>
+              <div class="tu-user-cell">
+                <span class="tu-avatar ${isAdm ? "is-admin" : ""}">${esc(initial)}</span>
+                <div>
+                  <div style="font-weight:700;color:var(--ink-1);">
+                    ${esc(u.display_name || u.username)}
+                    ${isSelf ? `<span class="quiet-meta" style="white-space:nowrap;font-weight:500;">（当前登录）</span>` : ""}
+                  </div>
+                  <div class="tu-uname-sub">@${esc(u.username)}</div>
+                </div>
+              </div>
+            </td>
+            <td>
+              ${u.department ? `<span class="sm-code-pill">${esc(u.department)}</span>` : `<span class="quiet-meta">—</span>`}
+            </td>
+            <td>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
+                <span class="${isAdm ? "violet-pill" : "sm-code-pill"}" style="padding:2px 8px;font-size:11px;white-space:nowrap;">
+                  ${isAdm ? "管理员" : "团队成员"}
+                </span>
+                <span class="${isActive ? "status-badge-ok" : "status-badge-off"}" style="white-space:nowrap;">
+                  ${isActive ? "启用中" : "已停用"}
+                </span>
+              </div>
+            </td>
+            <td class="quiet-meta" style="white-space:nowrap;">
+              录音 <strong>${u.recording_count || 0}</strong> · 选题 <strong>${u.topic_count || 0}</strong><br/>
+              成稿 <strong>${u.draft_count || 0}</strong> · Skill <strong>${u.skill_count || 0}</strong>
+            </td>
+            <td class="quiet-meta" style="font-size:11.5px;white-space:nowrap;">
+              ${
+                u.last_login_at
+                  ? `登录：${esc(u.last_login_at.slice(5, 16))}<br/>`
+                  : Number(u.active_sessions || 0) > 0
+                    ? `<span style="color:#157347;font-weight:600;">当前在线</span><br/>`
+                    : `<span style="color:var(--amber-ink);">尚未登录</span><br/>`
+              }
+              开通：${esc((u.created_at || "").slice(0, 10))}
+            </td>
+            <td style="text-align:right;white-space:nowrap;">
+              <button type="button" class="text-action-btn" data-tu-edit="${u.id}">编辑/重置密码</button>
+              ${
+                !isSelf
+                  ? `<button type="button" class="text-action-btn" data-tu-toggle="${u.id}">
+                      ${isActive ? "停用" : "启用"}
+                    </button>
+                    <button type="button" class="text-danger-btn" style="padding:3px 7px;font-size:12px;" data-tu-del="${u.id}">删除</button>`
+                  : ""
+              }
+            </td>
+          </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll("[data-tu-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const u = state.teamUsers.find((x) => x.id === Number(btn.dataset.tuEdit));
+        if (!u) return;
+        const isSelf = u.id === state.userId;
+        $("#editMemberHeading").textContent = `编辑账号：@${u.username}`;
+        $("#emUserId").value = u.id;
+        $("#emUsernameRaw").value = u.username;
+        $("#emDisplayName").value = u.display_name || u.username;
+        $("#emDepartment").value = u.department || "";
+        $("#emRole").value = u.role || "member";
+        $("#emRole").disabled = isSelf;
+        $("#emStatus").value = u.status || "active";
+        $("#emStatus").disabled = isSelf;
+        $("#emResetPw").value = "";
+        $("#editMemberModal").classList.remove("hidden");
+      });
+    });
+
+    tbody.querySelectorAll("[data-tu-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const u = state.teamUsers.find((x) => x.id === Number(btn.dataset.tuToggle));
+        if (!u) return;
+        const nextSt = (u.status || "active") === "active" ? "disabled" : "active";
+        const msg =
+          nextSt === "disabled"
+            ? `确定停用「${u.display_name || u.username} (@${u.username})」吗？停用后该成员将被立即登出且无法登录（工作区数据保留）。`
+            : `确定重新启用「${u.display_name || u.username} (@${u.username})」吗？`;
+        if (!confirm(msg)) return;
+        try {
+          const res = await api(`/api/admin/users/${u.id}/update`, {
+            method: "POST",
+            json: { status: nextSt },
+          });
+          state.teamUsers = res.users || [];
+          renderTeamUsersView();
+          toast(nextSt === "disabled" ? "已停用该账号" : "已恢复启用该账号");
+        } catch (e) {
+          toast(e.message);
+        }
+      });
+    });
+
+    tbody.querySelectorAll("[data-tu-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const u = state.teamUsers.find((x) => x.id === Number(btn.dataset.tuDel));
+        if (!u) return;
+        if (!confirm(`确定删除成员账号「${u.display_name || u.username} (@${u.username})」及其独立工作区数据吗？此操作不可恢复。`)) return;
+        try {
+          const res = await api(`/api/admin/users/${u.id}/delete`, {
+            method: "POST",
+            json: { wipeWorkspace: true },
+          });
+          state.teamUsers = res.users || [];
+          renderTeamUsersView();
+          toast("已删除该成员账号");
+        } catch (e) {
+          toast(e.message);
+        }
+      });
+    });
   }
 
   function renderLibraryView() {
@@ -1002,6 +1279,7 @@
     state.viewMode = "upload";
     $("#newRecDate").value = prefillDate && /^\d{4}-\d{2}-\d{2}$/.test(prefillDate) ? prefillDate : todayStr();
     setIntakeSubMode("audio");
+    $("#teamUsersView").classList.add("hidden");
     $("#libraryView").classList.add("hidden");
     $("#uploadView").classList.remove("hidden");
     $("#recordingView").classList.add("hidden");
@@ -1121,6 +1399,7 @@
         checked: true,
       }));
 
+      $("#teamUsersView").classList.add("hidden");
       $("#libraryView").classList.add("hidden");
       $("#uploadView").classList.add("hidden");
       $("#recordingView").classList.remove("hidden");
@@ -2055,16 +2334,214 @@
   // ================= 7. 事件绑定 =================
 
   function bindEvents() {
-    $$(".auth-tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        $$(".auth-tab").forEach((t) => t.classList.toggle("active", t === tab));
-        state.authMode = tab.dataset.amode;
-        $("#btnAuthSubmit").textContent = state.authMode === "register" ? "注册并登录" : "登录";
-        $("#authErrorBox").classList.add("hidden");
-      });
-    });
     $("#authForm").addEventListener("submit", handleAuthSubmit);
     $("#btnLogout").addEventListener("click", handleLogout);
+
+    // 团队用户管理后台与成员自助改密事件绑定
+    const exitTeamView = () => {
+      if (state.currentRec) {
+        state.viewMode = "recording";
+        $("#teamUsersView").classList.add("hidden");
+        $("#recordingView").classList.remove("hidden");
+        renderSidebarDateList();
+      } else if (state.recordings.length) {
+        selectRecording(state.recordings[0].id);
+      } else {
+        switchToUploadView();
+      }
+    };
+    $("#btnOpenTeamUsers").addEventListener("click", switchToTeamUsersView);
+    $("#btnProfileTeamAdmin").addEventListener("click", switchToTeamUsersView);
+    $("#btnCloseTeamUsersView").addEventListener("click", exitTeamView);
+
+    $("#btnToggleSingleProvision").addEventListener("click", () => {
+      $("#batchProvisionDrawer").classList.add("hidden");
+      const dr = $("#singleProvisionDrawer");
+      dr.classList.toggle("hidden");
+      if (!dr.classList.contains("hidden")) {
+        if (!$("#provPassword").value) $("#provPassword").value = genReadablePassword(8);
+        $("#provUsername").focus();
+      }
+    });
+    $("#btnCloseSingleProvision").addEventListener("click", () => $("#singleProvisionDrawer").classList.add("hidden"));
+    $("#btnGenRandomPw").addEventListener("click", () => {
+      $("#provPassword").value = genReadablePassword(8);
+    });
+
+    $("#btnSubmitSingleProvision").addEventListener("click", async () => {
+      const username = $("#provUsername").value.trim();
+      const displayName = $("#provDisplayName").value.trim() || username;
+      const department = $("#provDepartment").value.trim();
+      const password = $("#provPassword").value.trim();
+      const role = $("#provRole").value || "member";
+      if (!username || password.length < 4) {
+        return toast("请填写登录账号及至少 4 位初始密码");
+      }
+      try {
+        const res = await api("/api/admin/users/create", {
+          method: "POST",
+          json: { username, displayName, department, password, role },
+        });
+        state.teamUsers = res.users || [];
+        renderTeamUsersView();
+        showIssuedCredentialsBanner([{ username, displayName, department, password }]);
+        $("#provUsername").value = "";
+        $("#provDisplayName").value = "";
+        $("#provDepartment").value = "";
+        $("#provPassword").value = genReadablePassword(8);
+        $("#singleProvisionDrawer").classList.add("hidden");
+        toast(`已成功开通账号 @${username}`);
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
+    $("#btnToggleBatchProvision").addEventListener("click", () => {
+      $("#singleProvisionDrawer").classList.add("hidden");
+      $("#batchProvisionDrawer").classList.toggle("hidden");
+    });
+    $("#btnCloseBatchProvision").addEventListener("click", () => $("#batchProvisionDrawer").classList.add("hidden"));
+
+    $("#btnSubmitBatchProvision").addEventListener("click", async () => {
+      const rawLines = $("#batchProvisionTextarea").value
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (!rawLines.length) return toast("请至少输入 1 行待开通成员名单");
+      const uniformPw = $("#batchUniformPw").value.trim();
+      if (uniformPw && uniformPw.length < 4) return toast("统一初始密码长度至少 4 位");
+
+      const items = rawLines.map((ln) => {
+        const parts = ln.split(/[,，\t|]+/).map((s) => s.trim());
+        const uname = parts[0] || "";
+        const dname = parts[1] || uname;
+        const dept = parts[2] || "";
+        return {
+          username: uname,
+          displayName: dname,
+          department: dept,
+          password: uniformPw || genReadablePassword(8),
+          role: "member",
+        };
+      });
+
+      try {
+        const res = await api("/api/admin/users/batch-create", {
+          method: "POST",
+          json: { items },
+        });
+        state.teamUsers = res.users || [];
+        renderTeamUsersView();
+        const created = res.created || [];
+        const skipped = res.skipped || [];
+        if (created.length) {
+          showIssuedCredentialsBanner(created);
+          $("#batchProvisionTextarea").value = "";
+          $("#batchProvisionDrawer").classList.add("hidden");
+        }
+        if (skipped.length) {
+          toast(`已开通 ${created.length} 个，跳过 ${skipped.length} 个（${skipped[0].username}: ${skipped[0].reason}）`);
+        } else {
+          toast(`已批量开通 ${created.length} 个团队账号`);
+        }
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
+    $("#btnCopyIssuedCreds").addEventListener("click", async () => {
+      const txt = $("#issuedCredsPre").textContent.trim();
+      if (!txt) return;
+      await navigator.clipboard.writeText(txt);
+      toast("已复制账号通知文案，可直接粘贴发给团队小伙伴");
+    });
+    $("#btnDismissIssuedCreds").addEventListener("click", () => $("#issuedCredsBox").classList.add("hidden"));
+
+    $("#teamUserSearchInput").addEventListener("input", (e) => {
+      state.teamSearchQuery = e.target.value;
+      renderTeamUsersView();
+    });
+    $$("#teamStatusFilterBar [data-tufilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$("#teamStatusFilterBar [data-tufilter]").forEach((b) => b.classList.toggle("active", b === btn));
+        state.teamStatusFilter = btn.dataset.tufilter || "all";
+        renderTeamUsersView();
+      });
+    });
+
+    // 管理员编辑成员 / 重置密码弹窗
+    const closeEditMember = () => $("#editMemberModal").classList.add("hidden");
+    $("#btnCloseEditMember").addEventListener("click", closeEditMember);
+    $("#btnCancelEditMember").addEventListener("click", closeEditMember);
+    $("#btnEmGenPw").addEventListener("click", () => {
+      $("#emResetPw").value = genReadablePassword(8);
+    });
+    $("#btnSaveEditMember").addEventListener("click", async () => {
+      const uid = Number($("#emUserId").value || 0);
+      if (!uid) return;
+      const uname = $("#emUsernameRaw").value;
+      const displayName = $("#emDisplayName").value.trim();
+      const department = $("#emDepartment").value.trim();
+      const role = $("#emRole").value;
+      const status = $("#emStatus").value;
+      const newPassword = $("#emResetPw").value.trim();
+      try {
+        const res = await api(`/api/admin/users/${uid}/update`, {
+          method: "POST",
+          json: {
+            displayName,
+            department,
+            role,
+            status,
+            newPassword: newPassword || null,
+          },
+        });
+        state.teamUsers = res.users || [];
+        renderTeamUsersView();
+        closeEditMember();
+        if (newPassword) {
+          showIssuedCredentialsBanner([{ username: uname, displayName, department, password: newPassword }]);
+          toast(`已保存并重置 @${uname} 的密码`);
+        } else {
+          toast("成员信息已更新");
+        }
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
+    // 成员自助改密弹窗
+    const closeChangePw = () => $("#changePwModal").classList.add("hidden");
+    $("#btnOpenChangePw").addEventListener("click", () => {
+      $("#cpOldPw").value = "";
+      $("#cpNewPw").value = "";
+      $("#cpNewPw2").value = "";
+      $("#changePwModal").classList.remove("hidden");
+      setTimeout(() => $("#cpOldPw").focus(), 30);
+    });
+    $("#btnCloseChangePw").addEventListener("click", closeChangePw);
+    $("#btnCancelChangePw").addEventListener("click", closeChangePw);
+    $("#btnSubmitChangePw").addEventListener("click", async () => {
+      const oldPassword = $("#cpOldPw").value;
+      const newPassword = $("#cpNewPw").value;
+      const newPassword2 = $("#cpNewPw2").value;
+      if (!oldPassword || newPassword.length < 4) {
+        return toast("请输入原密码及至少 4 位新密码");
+      }
+      if (newPassword !== newPassword2) {
+        return toast("两次输入的新密码不一致");
+      }
+      try {
+        await api("/api/auth/change-password", {
+          method: "POST",
+          json: { oldPassword, newPassword },
+        });
+        closeChangePw();
+        toast("登录密码已修改成功");
+      } catch (e) {
+        toast(e.message);
+      }
+    });
 
     $("#btnNewRecordingView").addEventListener("click", () => switchToUploadView());
     $("#btnOpenLibraryView").addEventListener("click", switchToLibraryView);
@@ -2608,6 +3085,8 @@
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (!$("#settingsModal").classList.contains("hidden")) closeSettings();
+        if (!$("#changePwModal").classList.contains("hidden")) closeChangePw();
+        if (!$("#editMemberModal").classList.contains("hidden")) closeEditMember();
         if (!$("#teleprompterOverlay").classList.contains("hidden")) {
           stopTpScroll();
           $("#teleprompterOverlay").classList.add("hidden");

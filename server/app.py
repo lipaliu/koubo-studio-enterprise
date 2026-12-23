@@ -38,10 +38,15 @@ from server.asr_engine import (
 )
 from server.db import (
     PROJECT_ROOT,
+    admin_create_team_user,
+    admin_delete_team_user,
+    admin_update_team_user,
+    change_own_password,
     get_conn,
     get_model_settings,
     get_public_generation_engines,
     get_session_by_token,
+    list_team_users_with_stats,
     login_or_register_user,
     mask_secret,
     now_str,
@@ -212,10 +217,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8")) if raw else {}
 
     def _check_admin_passcode(self, body: dict[str, Any]) -> bool:
+        sess = self._session()
+        if sess and sess.get("role") == "admin":
+            return True
         cfg = get_model_settings()
         expected = (cfg.get("adminPasscode") or "matisse888").strip()
         supplied = (body.get("adminPasscode") or self.headers.get("X-Admin-Passcode") or "").strip()
         return supplied == expected
+
+    def _require_admin_session(self, qs: dict[str, list[str]] | None = None) -> dict[str, Any] | None:
+        sess = self._session(qs)
+        if not sess:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录账号"})
+            return None
+        if sess.get("role") != "admin":
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "仅管理员可访问团队用户管理后台"})
+            return None
+        return sess
 
     def _serve_static(self, rel_path: str) -> None:
         clean = rel_path.lstrip("/") or "index.html"
@@ -260,6 +278,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ws = self._ws_id(qs)
 
             if path == "/api/workbench/init":
+                sess = self._session(qs)
+                is_admin = bool(sess and sess.get("role") == "admin")
                 cfg = get_model_settings()
                 base_skills = get_all_base_skills()
                 genes = list_available_genes(ws) if uname else []
@@ -290,16 +310,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     {
                         "ok": True,
                         "loggedIn": bool(uname),
+                        "userId": int(sess["user_id"]) if sess else None,
+                        "loginUsername": sess.get("login_username", "") if sess else "",
                         "userName": uname,
+                        "userRole": sess.get("role", "member") if sess else "member",
+                        "isAdmin": is_admin,
                         "workspaceId": ws,
                         "engineStatus": {
                             "hasApiKey": bool((cfg.get("apiKey") or "").strip()),
-                            "apiKeyMasked": mask_secret(cfg.get("apiKey", "")),
+                            "apiKeyMasked": mask_secret(cfg.get("apiKey", "")) if is_admin else "",
                             "provider": cfg.get("provider", "openai_compat"),
-                            "baseUrl": cfg.get("baseUrl", ""),
-                            "model": cfg.get("model", ""),
+                            "baseUrl": cfg.get("baseUrl", "") if is_admin else "",
+                            "model": cfg.get("model", "") if is_admin else "",
                             "asrMode": cfg.get("asrMode", "auto"),
-                            "asrBaseUrl": cfg.get("asrBaseUrl", ""),
+                            "asrBaseUrl": cfg.get("asrBaseUrl", "") if is_admin else "",
                             "asrModel": cfg.get("asrModel", "whisper-1"),
                         },
                         "generationEngines": get_public_generation_engines(),
@@ -308,6 +332,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         "recordings": recs,
                     },
                 )
+                return
+
+            if path == "/api/admin/users":
+                if not self._require_admin_session(qs):
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "users": list_team_users_with_stats()})
                 return
 
             if path == "/api/workbench/search":
@@ -471,9 +501,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/bootstrap":
+                sess = self._session(qs)
+                is_admin = bool(sess and sess.get("role") == "admin")
                 cfg = get_model_settings()
                 base_skills = get_all_base_skills()
-                genes = list_available_genes(ws)
+                genes = list_available_genes(ws) if uname else []
                 with get_conn() as conn:
                     days = [
                         dict(r)
@@ -504,12 +536,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         "workspaceId": ws,
                         "engineStatus": {
                             "hasApiKey": bool((cfg.get("apiKey") or "").strip()),
-                            "apiKeyMasked": mask_secret(cfg.get("apiKey", "")),
+                            "apiKeyMasked": mask_secret(cfg.get("apiKey", "")) if is_admin else "",
                             "provider": cfg.get("provider", "openai_compat"),
-                            "baseUrl": cfg.get("baseUrl", ""),
-                            "model": cfg.get("model", ""),
+                            "baseUrl": cfg.get("baseUrl", "") if is_admin else "",
+                            "model": cfg.get("model", "") if is_admin else "",
                             "asrMode": cfg.get("asrMode", "auto"),
-                            "asrBaseUrl": cfg.get("asrBaseUrl", ""),
+                            "asrBaseUrl": cfg.get("asrBaseUrl", "") if is_admin else "",
                             "asrModel": cfg.get("asrModel", "whisper-1"),
                         },
                         "baseSkills": base_skills,
@@ -615,6 +647,125 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/auth/logout":
                 revoke_session_by_token(self._extract_token())
                 self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            if path == "/api/auth/change-password":
+                sess = self._session()
+                if not sess:
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录账号"})
+                    return
+                body = self._read_json()
+                change_own_password(
+                    user_id=int(sess["user_id"]),
+                    old_password=body.get("oldPassword") or "",
+                    new_password=body.get("newPassword") or "",
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            # 管理员专属：团队用户管理后台 API（发放账号 / 批量发号 / 编辑权限 / 重置密码 / 停用启用 / 删除）
+            if path == "/api/admin/users/create":
+                admin_sess = self._require_admin_session()
+                if not admin_sess:
+                    return
+                body = self._read_json()
+                created_u = admin_create_team_user(
+                    username=body.get("username") or "",
+                    password=body.get("password") or "",
+                    display_name=body.get("displayName") or "",
+                    department=body.get("department") or "",
+                    role=body.get("role") or "member",
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "createdUser": created_u, "users": list_team_users_with_stats()},
+                )
+                return
+
+            if path == "/api/admin/users/batch-create":
+                admin_sess = self._require_admin_session()
+                if not admin_sess:
+                    return
+                body = self._read_json()
+                items = body.get("items") if isinstance(body.get("items"), list) else []
+                if not items:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请填写至少 1 条待发放账号信息"})
+                    return
+                created_list: list[dict[str, Any]] = []
+                skipped_list: list[dict[str, str]] = []
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    u_str = (it.get("username") or "").strip()
+                    p_str = (it.get("password") or "").strip()
+                    if not u_str or not p_str:
+                        continue
+                    try:
+                        cu = admin_create_team_user(
+                            username=u_str,
+                            password=p_str,
+                            display_name=it.get("displayName") or u_str,
+                            department=it.get("department") or "",
+                            role=it.get("role") or "member",
+                        )
+                        created_list.append(
+                            {
+                                "id": cu["id"],
+                                "username": cu["username"],
+                                "displayName": cu["display_name"],
+                                "department": cu["department"],
+                                "role": cu["role"],
+                                "password": p_str,
+                            }
+                        )
+                    except Exception as ex_err:
+                        skipped_list.append({"username": u_str, "reason": str(ex_err)})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "created": created_list,
+                        "skipped": skipped_list,
+                        "users": list_team_users_with_stats(),
+                    },
+                )
+                return
+
+            m_adm_upd = re.match(r"^/api/admin/users/(\d+)/update$", path)
+            if m_adm_upd:
+                admin_sess = self._require_admin_session()
+                if not admin_sess:
+                    return
+                target_uid = int(m_adm_upd.group(1))
+                body = self._read_json()
+                upd_u = admin_update_team_user(
+                    actor_user_id=int(admin_sess["user_id"]),
+                    target_user_id=target_uid,
+                    display_name=body.get("displayName") if "displayName" in body else None,
+                    department=body.get("department") if "department" in body else None,
+                    role=body.get("role") if "role" in body else None,
+                    status=body.get("status") if "status" in body else None,
+                    new_password=body.get("newPassword") if "newPassword" in body else None,
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "updatedUser": upd_u, "users": list_team_users_with_stats()},
+                )
+                return
+
+            m_adm_del = re.match(r"^/api/admin/users/(\d+)/delete$", path)
+            if m_adm_del:
+                admin_sess = self._require_admin_session()
+                if not admin_sess:
+                    return
+                target_uid = int(m_adm_del.group(1))
+                body = self._read_json()
+                admin_delete_team_user(
+                    actor_user_id=int(admin_sess["user_id"]),
+                    target_user_id=target_uid,
+                    wipe_workspace=bool(body.get("wipeWorkspace", True)),
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "users": list_team_users_with_stats()})
                 return
 
             if ws == "guest_empty" and not path.startswith("/api/settings/"):
@@ -1132,8 +1283,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"ok": True, "topic": serialize_topic_row(row)})
                 return
 
-            # 2. Skill Gene Upload (Batch files!), Distill, Create/Edit & Delete
+            # 2. Skill Gene Upload (Batch files!), Distill, Create/Edit & Delete (100% isolated per user workspace)
             if path == "/api/genes/upload":
+                if not self._session():
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录账号"})
+                    return
                 ctype = self.headers.get("Content-Type") or ""
                 raw_bytes = self._read_body_bytes(max_bytes=30 * 1024 * 1024)
                 fields, files = parse_multipart_multi(ctype, raw_bytes)
@@ -1141,7 +1295,6 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请选择至少 1 个本地 Skill 文件（.md / .txt / .json）"})
                     return
 
-                share_global = (fields.get("shareGlobal") or "").lower() == "true"
                 mode = (fields.get("uploadMode") or "direct").strip()  # "direct" | "distill"
                 created_genes: list[dict[str, Any]] = []
 
@@ -1175,11 +1328,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                                 workspace_id, is_preset, is_shared, name, category, badge_color,
                                 tagline, tone_keywords, taboo_words, content_md, samples_json,
                                 source_filename, created_at, updated_at
-                            ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES(?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 ws,
-                                1 if share_global else 0,
                                 parsed_g["name"],
                                 parsed_g["category"],
                                 color,
@@ -1207,13 +1359,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/genes/distill":
+                if not self._session():
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录账号"})
+                    return
                 body = self._read_json()
                 dist = distill_new_skill_gene(
                     samples_or_brief=body.get("samplesOrBrief") or "",
                     desired_name=body.get("name") or "",
                     category_hint=body.get("category") or "persona",
                 )
-                share_global = bool(body.get("shareGlobal"))
                 cat = dist.get("category") if dist.get("category") in ("persona", "cinematic", "scene") else "persona"
                 color = GENE_COLORS.get(cat, "#D9642A")
                 with get_conn() as conn:
@@ -1223,11 +1377,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             workspace_id, is_preset, is_shared, name, category, badge_color,
                             tagline, tone_keywords, taboo_words, content_md, samples_json,
                             source_filename, created_at, updated_at
-                        ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'ai_distilled.skill.md', ?, ?)
+                        ) VALUES(?, 0, 0, ?, ?, ?, ?, ?, ?, ?, '[]', 'ai_distilled.skill.md', ?, ?)
                         """,
                         (
                             ws,
-                            1 if share_global else 0,
                             (dist.get("name") or "新炼制口吻基因")[:48],
                             cat,
                             color,
@@ -1247,6 +1400,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/genes/save":
+                if not self._session():
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "请先登录账号"})
+                    return
                 body = self._read_json()
                 gid = body.get("id")
                 name = (body.get("name") or "").strip()
@@ -1256,59 +1412,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     return
                 cat = body.get("category") if body.get("category") in ("persona", "cinematic", "scene", "uploaded") else "persona"
                 color = GENE_COLORS.get(cat, "#D9642A")
-                share_global = 1 if body.get("is_shared") else 0
 
                 with get_conn() as conn:
                     if gid:
-                        existing = conn.execute("SELECT * FROM skill_genes WHERE id = ?", (int(gid),)).fetchone()
-                        if existing and existing["workspace_id"] == ws:
-                            conn.execute(
-                                """
-                                UPDATE skill_genes
-                                SET name = ?, category = ?, badge_color = ?, tagline = ?,
-                                    tone_keywords = ?, taboo_words = ?, content_md = ?, is_shared = ?, updated_at = ?
-                                WHERE id = ? AND workspace_id = ?
-                                """,
-                                (
-                                    name[:48],
-                                    cat,
-                                    color,
-                                    (body.get("tagline") or "").strip(),
-                                    (body.get("tone_keywords") or "").strip(),
-                                    (body.get("taboo_words") or "").strip(),
-                                    content_md,
-                                    share_global,
-                                    now_str(),
-                                    int(gid),
-                                    ws,
-                                ),
-                            )
-                            saved_id = int(gid)
-                        else:
-                            # Fork preset/shared gene into user's own workspace
-                            cur = conn.execute(
-                                """
-                                INSERT INTO skill_genes(
-                                    workspace_id, is_preset, is_shared, name, category, badge_color,
-                                    tagline, tone_keywords, taboo_words, content_md, samples_json,
-                                    source_filename, created_at, updated_at
-                                ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'custom.skill.md', ?, ?)
-                                """,
-                                (
-                                    ws,
-                                    share_global,
-                                    f"{name[:40]} (我的副本)",
-                                    cat,
-                                    color,
-                                    (body.get("tagline") or "").strip(),
-                                    (body.get("tone_keywords") or "").strip(),
-                                    (body.get("taboo_words") or "").strip(),
-                                    content_md,
-                                    now_str(),
-                                    now_str(),
-                                ),
-                            )
-                            saved_id = int(cur.lastrowid)
+                        existing = conn.execute(
+                            "SELECT * FROM skill_genes WHERE id = ? AND workspace_id = ?",
+                            (int(gid), ws),
+                        ).fetchone()
+                        if not existing:
+                            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到你的该项 Skill"})
+                            return
+                        conn.execute(
+                            """
+                            UPDATE skill_genes
+                            SET name = ?, category = ?, badge_color = ?, tagline = ?,
+                                tone_keywords = ?, taboo_words = ?, content_md = ?, is_shared = 0, updated_at = ?
+                            WHERE id = ? AND workspace_id = ?
+                            """,
+                            (
+                                name[:48],
+                                cat,
+                                color,
+                                (body.get("tagline") or "").strip(),
+                                (body.get("tone_keywords") or "").strip(),
+                                (body.get("taboo_words") or "").strip(),
+                                content_md,
+                                now_str(),
+                                int(gid),
+                                ws,
+                            ),
+                        )
+                        saved_id = int(gid)
                     else:
                         cur = conn.execute(
                             """
@@ -1316,11 +1450,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                                 workspace_id, is_preset, is_shared, name, category, badge_color,
                                 tagline, tone_keywords, taboo_words, content_md, samples_json,
                                 source_filename, created_at, updated_at
-                            ) VALUES(?, 0, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'custom.skill.md', ?, ?)
+                            ) VALUES(?, 0, 0, ?, ?, ?, ?, ?, ?, ?, '[]', 'custom.skill.md', ?, ?)
                             """,
                             (
                                 ws,
-                                share_global,
                                 name[:48],
                                 cat,
                                 color,
@@ -1403,9 +1536,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 target_gid = int(body.get("geneId") or 0)
                 with get_conn() as conn:
                     dr = conn.execute("SELECT * FROM drafts WHERE id = ? AND workspace_id = ?", (did, ws)).fetchone()
-                    gene = conn.execute("SELECT * FROM skill_genes WHERE id = ?", (target_gid,)).fetchone()
+                    gene = conn.execute(
+                        "SELECT * FROM skill_genes WHERE id = ? AND workspace_id = ?",
+                        (target_gid, ws),
+                    ).fetchone()
                     if not dr or not gene:
-                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到目标稿件或 Skill 基因"})
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到目标稿件或你的个人 Skill"})
                         return
                     try:
                         samples = json.loads(gene["samples_json"] or "[]")
@@ -1415,37 +1551,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     samples.append({"title": dr["title"], "body": dr["body_text"][:1400]})
                     samples = samples[-6:]
 
-                    if gene["workspace_id"] == ws:
-                        conn.execute(
-                            "UPDATE skill_genes SET samples_json = ?, updated_at = ? WHERE id = ?",
-                            (json.dumps(samples, ensure_ascii=False), now_str(), target_gid),
-                        )
-                        final_gid = target_gid
-                    else:
-                        # Fork preset into user's own custom gene with this absorbed sample
-                        cur = conn.execute(
-                            """
-                            INSERT INTO skill_genes(
-                                workspace_id, is_preset, is_shared, name, category, badge_color,
-                                tagline, tone_keywords, taboo_words, content_md, samples_json,
-                                source_filename, created_at, updated_at
-                            ) VALUES(?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'absorbed.skill.md', ?, ?)
-                            """,
-                            (
-                                ws,
-                                f"{gene['name']} (我的进化版)",
-                                gene["category"],
-                                gene["badge_color"],
-                                gene["tagline"],
-                                gene["tone_keywords"],
-                                gene["taboo_words"],
-                                gene["content_md"],
-                                json.dumps(samples, ensure_ascii=False),
-                                now_str(),
-                                now_str(),
-                            ),
-                        )
-                        final_gid = int(cur.lastrowid)
+                    conn.execute(
+                        "UPDATE skill_genes SET samples_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?",
+                        (json.dumps(samples, ensure_ascii=False), now_str(), target_gid, ws),
+                    )
+                    final_gid = target_gid
                 self._send_json(HTTPStatus.OK, {"ok": True, "geneId": final_gid, "genes": list_available_genes(ws)})
                 return
 

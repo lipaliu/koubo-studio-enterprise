@@ -66,30 +66,27 @@
         </div>
       </div>
 
-      <!-- 右平面：纯白实底登录表单 -->
+      <!-- 右平面：纯白实底登录表单（后台统一发放账号，不开放注册） -->
       <div class="auth-form-plane">
         <div class="auth-form-header">
-          <h1>进入工作台</h1>
-          <div class="auth-tabs" role="tablist" aria-label="登录或注册">
-            <button type="button" class="auth-tab active" data-amode="login">登录</button>
-            <button type="button" class="auth-tab" data-amode="register">注册账号</button>
-          </div>
+          <h1>登录工作台</h1>
+          <p class="auth-closed-note">内部团队系统 · 账号由管理员在后台统一发放</p>
         </div>
 
         <form id="authForm" class="auth-form" autocomplete="off">
           <div class="auth-field">
-            <label for="authUsername">账号</label>
-            <input id="authUsername" type="text" class="studio-input" placeholder="输入账号或姓名" required />
+            <label for="authUsername">登录账号</label>
+            <input id="authUsername" type="text" class="studio-input" placeholder="输入管理员发放的账号" required />
           </div>
 
           <div class="auth-field">
-            <label for="authPassword">密码</label>
-            <input id="authPassword" type="password" class="studio-input" placeholder="输入密码（至少 4 位）" required />
+            <label for="authPassword">登录密码</label>
+            <input id="authPassword" type="password" class="studio-input" placeholder="输入登录密码" required />
           </div>
 
           <div id="authErrorBox" class="auth-error hidden" role="alert"></div>
 
-          <button type="submit" id="btnAuthSubmit" class="btn-primary-solid btn-auth-submit">登录</button>
+          <button type="submit" id="btnAuthSubmit" class="btn-primary-solid btn-auth-submit">进入工作台</button>
         </form>
       </div>
     </div>
@@ -120,7 +117,15 @@
             <span class="brand-name">录音写稿工作台</span>
           </div>
           <div class="sidebar-head-icons">
-            <button type="button" id="btnOpenSettings" class="icon-circle-btn icon-circle-sm" aria-label="模型与语音设置" title="模型与多引擎设置">
+            <button type="button" id="btnOpenTeamUsers" class="icon-circle-btn icon-circle-sm hidden" aria-label="团队用户管理" title="团队用户管理后台">
+              <svg viewBox="0 0 20 20" class="ico-15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="7.5" cy="7" r="2.7" />
+                <path d="M2.8 15.8c0-2.4 2.1-4.1 4.7-4.1s4.7 1.7 4.7 4.1" />
+                <circle cx="14.2" cy="7.5" r="2.1" />
+                <path d="M13.5 11.9c2 .2 3.7 1.5 3.7 3.6" />
+              </svg>
+            </button>
+            <button type="button" id="btnOpenSettings" class="icon-circle-btn icon-circle-sm hidden" aria-label="模型与语音设置" title="模型与多引擎设置">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="10" cy="10" r="2.6" />
                 <path d="M10 2.8v1.7M10 15.5v1.7M3.9 5.5l1.3 1M14.8 13.5l1.3 1M2.8 10h1.7M15.5 10h1.7M3.9 14.5l1.3-1M14.8 6.5l1.3-1" />
@@ -194,13 +199,20 @@
         </div>
       </div>
 
-      <!-- 左下角：当前账号与退出胶囊 -->
+      <!-- 左下角：当前账号、自助改密、团队管理入口与退出胶囊 -->
       <div class="sidebar-profile">
         <div class="profile-avatar" id="profileAvatar">-</div>
         <div class="profile-info">
           <div class="profile-name-row">
-            <span id="profileNameLabel">-</span>
-            <button type="button" id="btnLogout" class="logout-pill-btn" title="退出当前账号">退出</button>
+            <div class="profile-name-wrap">
+              <span id="profileNameLabel">-</span>
+              <span id="profileRoleBadge" class="role-micro-pill hidden">管理员</span>
+            </div>
+            <div class="profile-Quick-btns">
+              <button type="button" id="btnProfileTeamAdmin" class="logout-pill-btn admin-accent-pill hidden" title="进入团队用户管理后台">团队</button>
+              <button type="button" id="btnOpenChangePw" class="logout-pill-btn" title="修改我的登录密码">改密</button>
+              <button type="button" id="btnLogout" class="logout-pill-btn" title="退出当前账号">退出</button>
+            </div>
           </div>
           <div id="profileSkillLabel" class="profile-skill-sub"></div>
         </div>
@@ -212,6 +224,138 @@
 
     <!-- 右侧主工作面 -->
     <main class="workbench-main">
+
+      <!-- ======= 视图 -1：管理员专属「团队用户管理后台」（后台统一发放账号 · 关闭公开注册） ======= -->
+      <section id="teamUsersView" class="wb-library-view hidden" aria-label="团队用户管理后台">
+        <div class="library-sheet">
+          <div class="library-head">
+            <div>
+              <h2>团队用户管理</h2>
+              <p class="quiet-meta">后台统一发放与管控团队账号（不开放外部自助注册）· 每位成员拥有独立隔离的录音与个人 Skill 工作区</p>
+            </div>
+            <div class="btn-group">
+              <button type="button" id="btnToggleSingleProvision" class="btn-primary-solid btn-sm-pad">+ 发放新账号</button>
+              <button type="button" id="btnToggleBatchProvision" class="capsule-solo-btn">批量发放账号</button>
+              <button type="button" id="btnCloseTeamUsersView" class="capsule-solo-btn">返回写稿面</button>
+            </div>
+          </div>
+
+          <!-- 团队概览 4 指标卡 -->
+          <div id="teamStatsGrid" class="team-stats-grid"></div>
+
+          <!-- 刚发放或重置密码后的「一键复制发微信/飞书」凭证通知盒 -->
+          <div id="issuedCredsBox" class="issued-creds-box hidden">
+            <div class="issued-creds-head">
+              <strong>账号凭证已生成（请复制发送给对应团队成员）</strong>
+              <div class="btn-group">
+                <button type="button" id="btnCopyIssuedCreds" class="btn-primary-solid btn-xs-pad">一键复制通知文案</button>
+                <button type="button" id="btnDismissIssuedCreds" class="icon-circle-btn icon-circle-sm" aria-label="关闭">✕</button>
+              </div>
+            </div>
+            <pre id="issuedCredsPre" class="issued-creds-pre"></pre>
+          </div>
+
+          <!-- 抽屉 A：单个发放团队成员账号 -->
+          <div id="singleProvisionDrawer" class="skill-drawer hidden" style="margin:0 0 16px;">
+            <div class="skill-drawer-head">
+              <strong>发放新成员账号</strong>
+              <button type="button" id="btnCloseSingleProvision" class="icon-circle-btn icon-circle-sm" aria-label="收起">✕</button>
+            </div>
+            <div class="form-row-3">
+              <div>
+                <label class="field-label" for="provUsername">登录账号（必填，字母/数字/汉字）</label>
+                <input id="provUsername" type="text" class="studio-input" placeholder="例如：xiaowang 或手机号" />
+              </div>
+              <div>
+                <label class="field-label" for="provDisplayName">成员姓名 / 昵称</label>
+                <input id="provDisplayName" type="text" class="studio-input" placeholder="例如：小王（留空同账号）" />
+              </div>
+              <div>
+                <label class="field-label" for="provDepartment">所属小组 / 岗位（可选）</label>
+                <input id="provDepartment" type="text" class="studio-input" placeholder="例如：编导组 / AI技术组" />
+              </div>
+            </div>
+            <div class="form-row-2" style="margin-top:10px;">
+              <div>
+                <label class="field-label" for="provPassword">初始密码（至少 4 位）</label>
+                <div class="inline-input-btn">
+                  <input id="provPassword" type="text" class="studio-input" placeholder="输入或随机生成初始密码" />
+                  <button type="button" id="btnGenRandomPw" class="capsule-solo-btn btn-xs-pad">随机生成</button>
+                </div>
+              </div>
+              <div>
+                <label class="field-label" for="provRole">账号权限角色</label>
+                <select id="provRole" class="studio-input">
+                  <option value="member">团队成员（独立空白工作台，无后台设置权限）</option>
+                  <option value="admin">管理员（可发放管理团队账号与配置全局引擎）</option>
+                </select>
+              </div>
+            </div>
+            <div class="skill-drawer-foot">
+              <span class="quiet-meta">成员首次登录后可在左下角「改密」自行修改初始密码</span>
+              <button type="button" id="btnSubmitSingleProvision" class="btn-primary-solid btn-sm-pad">立即开通并生成通知卡</button>
+            </div>
+          </div>
+
+          <!-- 抽屉 B：批量发放团队账号 -->
+          <div id="batchProvisionDrawer" class="skill-drawer hidden" style="margin:0 0 16px;">
+            <div class="skill-drawer-head">
+              <strong>批量发放团队成员账号</strong>
+              <button type="button" id="btnCloseBatchProvision" class="icon-circle-btn icon-circle-sm" aria-label="收起">✕</button>
+            </div>
+            <div>
+              <label class="field-label" for="batchProvisionTextarea">成员名单（每行 1 人，格式：登录账号,姓名,部门 —— 姓名与部门可省略）</label>
+              <textarea
+                id="batchProvisionTextarea"
+                class="studio-textarea"
+                rows="5"
+                placeholder="xiaowang,小王,编导组&#10;ajiang,阿江,剪辑组&#10;sisi,思思,直播运营"
+              ></textarea>
+            </div>
+            <div class="form-row-2" style="margin-top:10px;">
+              <div>
+                <label class="field-label" for="batchUniformPw">初始密码策略</label>
+                <input id="batchUniformPw" type="text" class="studio-input" placeholder="留空则每人自动生成独立 8 位随机密码；填写则统一使用该初始密码" />
+              </div>
+              <div style="display:flex;align-items:flex-end;justify-content:flex-end;">
+                <button type="button" id="btnSubmitBatchProvision" class="btn-primary-solid btn-sm-pad">批量开通并生成账号清单</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 成员搜索与状态筛选 -->
+          <div class="library-controls-bar">
+            <div class="search-pill lib-search-pill">
+              <svg viewBox="0 0 18 18" class="search-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <circle cx="8" cy="8" r="4.8" />
+                <path d="M11.6 11.6L15 15" />
+              </svg>
+              <input id="teamUserSearchInput" type="search" placeholder="搜索成员姓名、登录账号或所属部门…" />
+            </div>
+            <div id="teamStatusFilterBar" class="sidebar-month-bar">
+              <button type="button" class="month-jump-pill active" data-tufilter="all">全部成员</button>
+              <button type="button" class="month-jump-pill" data-tufilter="active">启用中</button>
+              <button type="button" class="month-jump-pill" data-tufilter="disabled">已停用</button>
+            </div>
+          </div>
+
+          <div class="lib-table-wrap">
+            <table class="lib-index-table">
+              <thead>
+                <tr>
+                  <th>成员与登录账号</th>
+                  <th style="width:120px;">部门 / 小组</th>
+                  <th style="width:140px;">角色与状态</th>
+                  <th style="width:200px;">工作区产出统计</th>
+                  <th style="width:145px;">最近登录 / 开通</th>
+                  <th style="width:210px;text-align:right;">账号管理</th>
+                </tr>
+              </thead>
+              <tbody id="teamUsersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
       <!-- ======= 视图 0：全宽录音与选题总库索引管理台（解决 200+ 录音全局检索、排序、批量增减改期） ======= -->
       <section id="libraryView" class="wb-library-view hidden" aria-label="录音总库索引与批量管理">
@@ -663,6 +807,85 @@
 
       </section>
     </main>
+  </div>
+
+  <!-- 成员自助修改密码弹窗 -->
+  <div id="changePwModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="changePwHeading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="changePwHeading">修改我的登录密码</h3>
+        <button type="button" id="btnCloseChangePw" class="icon-circle-btn icon-circle-sm" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <label class="field-label" for="cpOldPw">当前原密码</label>
+          <input id="cpOldPw" type="password" class="studio-input" placeholder="输入当前正在使用的密码" />
+        </div>
+        <div style="margin-top:12px;">
+          <label class="field-label" for="cpNewPw">新密码（至少 4 位）</label>
+          <input id="cpNewPw" type="password" class="studio-input" placeholder="输入新密码" />
+        </div>
+        <div style="margin-top:12px;">
+          <label class="field-label" for="cpNewPw2">确认新密码</label>
+          <input id="cpNewPw2" type="password" class="studio-input" placeholder="再次输入新密码" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelChangePw" class="capsule-solo-btn">取消</button>
+        <button type="button" id="btnSubmitChangePw" class="btn-primary-solid btn-sm-pad">保存新密码</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 管理员编辑成员信息 / 重置密码弹窗 -->
+  <div id="editMemberModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editMemberHeading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="editMemberHeading">编辑团队成员</h3>
+        <button type="button" id="btnCloseEditMember" class="icon-circle-btn icon-circle-sm" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="emUserId" />
+        <input type="hidden" id="emUsernameRaw" />
+        <div class="form-row-2">
+          <div>
+            <label class="field-label" for="emDisplayName">成员姓名 / 昵称</label>
+            <input id="emDisplayName" type="text" class="studio-input" />
+          </div>
+          <div>
+            <label class="field-label" for="emDepartment">部门 / 岗位备注</label>
+            <input id="emDepartment" type="text" class="studio-input" placeholder="例如：编导组" />
+          </div>
+        </div>
+        <div class="form-row-2" style="margin-top:12px;">
+          <div>
+            <label class="field-label" for="emRole">权限角色</label>
+            <select id="emRole" class="studio-input">
+              <option value="member">团队成员</option>
+              <option value="admin">管理员</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="emStatus">账号状态</label>
+            <select id="emStatus" class="studio-input">
+              <option value="active">正常启用</option>
+              <option value="disabled">停用（禁止登录）</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <label class="field-label" for="emResetPw">重置登录密码（留空则不修改密码）</label>
+          <div class="inline-input-btn">
+            <input id="emResetPw" type="text" class="studio-input" placeholder="如需重置密码请输入或点右侧随机生成" />
+            <button type="button" id="btnEmGenPw" class="capsule-solo-btn btn-xs-pad">随机密码</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelEditMember" class="capsule-solo-btn">取消</button>
+        <button type="button" id="btnSaveEditMember" class="btn-primary-solid btn-sm-pad">保存修改</button>
+      </div>
+    </div>
   </div>
 
   <!-- 设置浮层 -->

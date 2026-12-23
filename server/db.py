@@ -249,6 +249,39 @@ def init_db() -> None:
             conn.execute("ALTER TABLE drafts ADD COLUMN engine_label TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_rec ON drafts(workspace_id, recording_id, id DESC)")
 
+        # Users table migrations for Team User Management (admin-provisioned accounts, no open signup)
+        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "role" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'")
+        if "department" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN department TEXT NOT NULL DEFAULT ''")
+        if "status" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        if "last_login_at" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT NOT NULL DEFAULT ''")
+
+        # Ensure founder accounts (刘量子 / matisseliu) always hold admin role
+        conn.execute(
+            """
+            UPDATE users
+            SET role = 'admin', status = 'active'
+            WHERE LOWER(username) IN ('刘量子', 'matisseliu', 'matisse', '刘畅', '畅总')
+            """
+        )
+
+        # Bootstrap default founder admin account if users table is completely empty on fresh deploy
+        total_users = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        if int(total_users or 0) == 0:
+            founder_ws = user_to_workspace_id("刘量子")
+            init_pw = os.environ.get("KOUBO_INIT_ADMIN_PASSWORD", "123456")
+            conn.execute(
+                """
+                INSERT INTO users(username, display_name, password_hash, workspace_id, role, department, status, last_login_at, created_at)
+                VALUES('matisseliu', '刘量子', ?, ?, 'admin', '创始人 / 管理员', 'active', '', ?)
+                """,
+                (hash_password(init_pw), founder_ws, now_str()),
+            )
+
     try:
         os.chmod(DB_PATH, 0o600)
     except Exception:
@@ -479,37 +512,38 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def login_or_register_user(username: str, password: str, mode: str = "login") -> dict[str, Any]:
+    """仅允许后台已开通且处于启用状态的账号登录，彻底关闭公开自助注册。"""
     clean_name = re.sub(r"\s+", " ", (username or "").strip())[:48]
     if not clean_name:
-        raise ValueError("请输入账号名称")
-    if len(password or "") < 4:
-        raise ValueError("密码至少输入 4 位")
+        raise ValueError("请输入账号")
+    if not password:
+        raise ValueError("请输入密码")
+    if mode == "register":
+        raise ValueError("系统不开放自助注册，请联系管理员在后台发放账号")
 
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_name,)).fetchone()
-        if mode == "register" and row:
-            raise ValueError("该账号已存在，请直接登录")
+        if not row:
+            raise ValueError("该账号尚未开通，请联系管理员在后台发放账号")
 
-        if row:
-            if not verify_password(password, row["password_hash"]):
-                raise ValueError("密码不正确")
-            uid = int(row["id"])
-            disp = "刘量子" if is_liuliangzi_alias(clean_name) else row["display_name"]
-            ws = user_to_workspace_id("刘量子") if is_liuliangzi_alias(clean_name) else row["workspace_id"]
-            if disp != row["display_name"] or ws != row["workspace_id"]:
-                conn.execute("UPDATE users SET display_name=?, workspace_id=? WHERE id=?", (disp, ws, uid))
-        else:
-            ws = user_to_workspace_id(clean_name)
-            disp = "刘量子" if is_liuliangzi_alias(clean_name) else clean_name
-            pw_hash = hash_password(password)
-            cur = conn.execute(
-                """
-                INSERT INTO users(username, display_name, password_hash, workspace_id, created_at)
-                VALUES(?, ?, ?, ?, ?)
-                """,
-                (clean_name, disp, pw_hash, ws, now_str()),
-            )
-            uid = int(cur.lastrowid)
+        status = (row["status"] if "status" in row.keys() else "active") or "active"
+        if status != "active":
+            raise ValueError("该账号已被管理员停用，如需恢复请联系管理员")
+
+        if not verify_password(password, row["password_hash"]):
+            raise ValueError("账号或密码不正确")
+
+        uid = int(row["id"])
+        role = (row["role"] if "role" in row.keys() else "member") or "member"
+        if is_liuliangzi_alias(clean_name):
+            role = "admin"
+        disp = "刘量子" if is_liuliangzi_alias(clean_name) else (row["display_name"] or clean_name)
+        ws = user_to_workspace_id("刘量子") if is_liuliangzi_alias(clean_name) else row["workspace_id"]
+        ts = now_str()
+        conn.execute(
+            "UPDATE users SET display_name=?, workspace_id=?, role=?, last_login_at=? WHERE id=?",
+            (disp, ws, role, ts, uid),
+        )
 
         token = secrets.token_urlsafe(32)
         conn.execute(
@@ -517,15 +551,17 @@ def login_or_register_user(username: str, password: str, mode: str = "login") ->
             INSERT INTO auth_sessions(token, user_id, username, workspace_id, created_at)
             VALUES(?, ?, ?, ?, ?)
             """,
-            (token, uid, disp, ws, now_str()),
+            (token, uid, disp, ws, ts),
         )
 
     return {
         "token": token,
         "userId": uid,
+        "loginUsername": row["username"],
         "userName": disp,
+        "role": role,
         "workspaceId": ws,
-        "isNewUser": row is None,
+        "isNewUser": False,
     }
 
 
@@ -534,8 +570,160 @@ def get_session_by_token(token: str | None) -> dict[str, Any] | None:
     if len(tok) < 16:
         return None
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM auth_sessions WHERE token = ?", (tok,)).fetchone()
-        return dict(row) if row else None
+        row = conn.execute(
+            """
+            SELECT s.token, s.user_id, s.created_at,
+                   u.username AS login_username,
+                   u.display_name AS username,
+                   u.workspace_id AS workspace_id,
+                   u.role AS role,
+                   u.department AS department,
+                   u.status AS status
+            FROM auth_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ?
+            """,
+            (tok,),
+        ).fetchone()
+        if not row:
+            return None
+        if (row["status"] or "active") != "active":
+            conn.execute("DELETE FROM auth_sessions WHERE token = ?", (tok,))
+            return None
+        return dict(row)
+
+
+def change_own_password(user_id: int, old_password: str, new_password: str) -> None:
+    if len(new_password or "") < 4:
+        raise ValueError("新密码长度至少 4 位")
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, password_hash FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if not row:
+            raise ValueError("未找到当前账号")
+        if not verify_password(old_password or "", row["password_hash"]):
+            raise ValueError("原密码输入不正确")
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_password), int(user_id)))
+
+
+def list_team_users_with_stats() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.id, u.username, u.display_name, u.workspace_id, u.role, u.department,
+                   u.status, u.last_login_at, u.created_at,
+                   (SELECT COUNT(*) FROM recordings r WHERE r.workspace_id = u.workspace_id) AS recording_count,
+                   (SELECT COUNT(*) FROM topics t WHERE t.workspace_id = u.workspace_id) AS topic_count,
+                   (SELECT COUNT(*) FROM drafts d WHERE d.workspace_id = u.workspace_id) AS draft_count,
+                   (SELECT COUNT(*) FROM skill_genes g WHERE g.workspace_id = u.workspace_id) AS skill_count,
+                   (SELECT COUNT(*) FROM auth_sessions s WHERE s.user_id = u.id) AS active_sessions
+            FROM users u
+            ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.id DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def admin_create_team_user(
+    username: str,
+    password: str,
+    display_name: str = "",
+    department: str = "",
+    role: str = "member",
+) -> dict[str, Any]:
+    clean_uname = re.sub(r"\s+", "", (username or "").strip())[:48]
+    if not clean_uname or len(clean_uname) < 2:
+        raise ValueError("登录账号至少 2 个字符（不含空格）")
+    if len(password or "") < 4:
+        raise ValueError("初始密码至少 4 位")
+    disp = re.sub(r"\s+", " ", (display_name or "").strip())[:48] or clean_uname
+    dept = (department or "").strip()[:48]
+    use_role = "admin" if role == "admin" or is_liuliangzi_alias(clean_uname) else "member"
+    ws = user_to_workspace_id(clean_uname)
+
+    with get_conn() as conn:
+        ex = conn.execute("SELECT id FROM users WHERE username = ?", (clean_uname,)).fetchone()
+        if ex:
+            raise ValueError(f"账号「{clean_uname}」已存在，请勿重复开通")
+        cur = conn.execute(
+            """
+            INSERT INTO users(username, display_name, password_hash, workspace_id, role, department, status, last_login_at, created_at)
+            VALUES(?, ?, ?, ?, ?, ?, 'active', '', ?)
+            """,
+            (clean_uname, disp, hash_password(password), ws, use_role, dept, now_str()),
+        )
+        new_row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(new_row)
+
+
+def admin_update_team_user(
+    actor_user_id: int,
+    target_user_id: int,
+    display_name: str | None = None,
+    department: str | None = None,
+    role: str | None = None,
+    status: str | None = None,
+    new_password: str | None = None,
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+        if not row:
+            raise ValueError("未找到该用户账号")
+
+        if int(actor_user_id) == int(target_user_id):
+            if status == "disabled":
+                raise ValueError("不能停用当前正在登录的管理员账号")
+            if role and role != "admin":
+                raise ValueError("不能取消当前自己账号的管理员权限")
+
+        next_disp = (display_name.strip()[:48] if isinstance(display_name, str) and display_name.strip() else row["display_name"])
+        next_dept = (department.strip()[:48] if isinstance(department, str) else (row["department"] or ""))
+        next_role = (role if role in ("admin", "member") else (row["role"] or "member"))
+        if is_liuliangzi_alias(row["username"]):
+            next_role = "admin"
+        next_status = (status if status in ("active", "disabled") else (row["status"] or "active"))
+
+        if new_password is not None and new_password != "":
+            if len(new_password) < 4:
+                raise ValueError("重置密码长度至少 4 位")
+            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_password), int(target_user_id)))
+            # 重置密码后清理旧会话，确保凭新密码重新登录
+            if int(actor_user_id) != int(target_user_id):
+                conn.execute("DELETE FROM auth_sessions WHERE user_id = ?", (int(target_user_id),))
+
+        conn.execute(
+            "UPDATE users SET display_name = ?, department = ?, role = ?, status = ? WHERE id = ?",
+            (next_disp, next_dept, next_role, next_status, int(target_user_id)),
+        )
+        # 一旦停用账号，立即吊销所有已登录 Token
+        if next_status != "active":
+            conn.execute("DELETE FROM auth_sessions WHERE user_id = ?", (int(target_user_id),))
+        else:
+            conn.execute("UPDATE auth_sessions SET username = ? WHERE user_id = ?", (next_disp, int(target_user_id)))
+
+        upd = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+    return dict(upd)
+
+
+def admin_delete_team_user(actor_user_id: int, target_user_id: int, wipe_workspace: bool = False) -> None:
+    if int(actor_user_id) == int(target_user_id):
+        raise ValueError("不能删除当前正在登录的管理员自身账号")
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+        if not row:
+            raise ValueError("未找到该用户账号")
+        if is_liuliangzi_alias(row["username"]):
+            raise ValueError("创始人主账号不可删除")
+        ws = row["workspace_id"]
+        conn.execute("DELETE FROM auth_sessions WHERE user_id = ?", (int(target_user_id),))
+        conn.execute("DELETE FROM users WHERE id = ?", (int(target_user_id),))
+        if wipe_workspace and ws and ws != user_to_workspace_id("刘量子"):
+            other_same_ws = conn.execute("SELECT COUNT(*) AS c FROM users WHERE workspace_id = ?", (ws,)).fetchone()["c"]
+            if int(other_same_ws or 0) == 0:
+                conn.execute("DELETE FROM drafts WHERE workspace_id = ?", (ws,))
+                conn.execute("DELETE FROM topics WHERE workspace_id = ?", (ws,))
+                conn.execute("DELETE FROM recordings WHERE workspace_id = ?", (ws,))
+                conn.execute("DELETE FROM skill_genes WHERE workspace_id = ?", (ws,))
+                conn.execute("DELETE FROM daily_digests WHERE workspace_id = ?", (ws,))
 
 
 def revoke_session_by_token(token: str | None) -> None:
