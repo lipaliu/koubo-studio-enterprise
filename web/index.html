@@ -141,17 +141,17 @@
         </div>
 
         <div class="sidebar-primary-actions">
-          <button type="button" id="btnNewRecordingView" class="btn-primary-solid btn-new-rec">
+          <button type="button" id="btnNewRecordingView" class="btn-primary-solid btn-new-rec" title="直接新建口播稿件或上传录音转文字">
             <svg viewBox="0 0 18 18" class="ico-15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <path d="M9 3.5v11M3.5 9h11" />
             </svg>
-            <span>新建录音</span>
+            <span>新建稿件 / 录音</span>
           </button>
           <button type="button" id="btnOpenLibraryView" class="capsule-solo-btn btn-lib-index" title="打开全宽总库索引与批量管理表">
             <svg viewBox="0 0 18 18" class="ico-14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
               <path d="M3 5h12M3 9h12M3 13h8" />
             </svg>
-            <span>总库索引</span>
+            <span>总库</span>
           </button>
         </div>
 
@@ -366,7 +366,7 @@
               <p id="librarySummaryMeta" class="quiet-meta">按月份与日期检索全文、选题与成稿，支持批量迁移归属日期或清理条目</p>
             </div>
             <div class="btn-group">
-              <button type="button" id="btnLibNewRec" class="btn-primary-solid btn-sm-pad">+ 新增录音</button>
+              <button type="button" id="btnLibNewRec" class="btn-primary-solid btn-sm-pad">+ 新建稿件 / 录音</button>
               <button type="button" id="btnCloseLibraryView" class="capsule-solo-btn">返回写稿面</button>
             </div>
           </div>
@@ -409,13 +409,13 @@
         </div>
       </section>
 
-      <!-- ======= 视图 A：新建 / 上传录音（默认纯录音直传，选完即自动转写总结，零多余表单干扰） ======= -->
+      <!-- ======= 视图 A：新建稿件或上传录音（支持直接命题/贴素材建稿，也支持上传录音自动转写总结） ======= -->
       <section id="uploadView" class="wb-upload-view hidden">
         <div class="intake-sheet">
-          <div class="intake-head">
-            <div class="intake-title-group">
-              <h2 id="intakeHeading">上传录音</h2>
-              <p id="intakeSubhead">选好音频文件后自动转文字、提炼要点并生成标题归入左侧日期</p>
+          <div class="intake-mode-top">
+            <div id="intakePrimaryModeBar" class="segmented-capsule intake-seg-capsule" role="tablist" aria-label="选择新建方式">
+              <button type="button" class="seg-pill active" data-imode="manuscript">新建稿件（直接写 / 命题）</button>
+              <button type="button" class="seg-pill" data-imode="audio">上传录音（转文字总结）</button>
             </div>
             <div class="intake-head-right">
               <input id="newRecDate" type="date" class="capsule-date-input" aria-label="归属日期" />
@@ -423,8 +423,57 @@
             </div>
           </div>
 
-          <!-- 默认主面板：纯录音上传 -->
-          <div id="audioIntakePane">
+          <div class="intake-head">
+            <div class="intake-title-group">
+              <h2 id="intakeHeading">新建稿件</h2>
+              <p id="intakeSubhead">无需录音，输入选题想法、参考文案或草稿，归入左侧日期并结合你的语气 Skill 生成逐字稿</p>
+            </div>
+          </div>
+
+          <!-- 面板 1：直接新建稿件（无录音直达写稿台或直接存为成稿） -->
+          <div id="manuscriptIntakePane" class="manuscript-intake-pane">
+            <div class="ms-title-duty-row">
+              <div class="ms-title-col">
+                <label class="field-label" for="newMsTitleInput">选题 / 稿件标题（可留空，自动按内容命名）</label>
+                <input
+                  id="newMsTitleInput"
+                  type="text"
+                  class="studio-input"
+                  placeholder="例如：为什么今年所有团队都在重做 AI 内容工作流？"
+                />
+              </div>
+              <div class="ms-duty-col">
+                <span class="field-label">选题定位</span>
+                <div id="newMsDutyBar" class="ms-duty-pills" role="radiogroup" aria-label="选题定位类型">
+                  <button type="button" class="ms-duty-pill duty-p-traffic active" data-msduty="流量">流量</button>
+                  <button type="button" class="ms-duty-pill duty-p-persona" data-msduty="人设">人设</button>
+                  <button type="button" class="ms-duty-pill duty-p-monetize" data-msduty="变现">变现</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:12px;">
+              <label class="field-label" for="newMsContentInput">想法切口 / 参考文案 / 已有草稿（可选）</label>
+              <textarea
+                id="newMsContentInput"
+                class="studio-textarea"
+                rows="6"
+                placeholder="写下你想聊的核心观点、几句零散想法，或直接粘贴想用你的语气改写的爆款参考文案 / 现成草稿…"
+              ></textarea>
+            </div>
+
+            <div class="paste-foot">
+              <button type="button" id="btnMsSaveAsDraft" class="capsule-solo-btn" title="把上方文字直接保存为一篇定稿逐字稿并归入左侧日期">
+                直接存为现成逐字稿
+              </button>
+              <button type="button" id="btnMsCreateAndWrite" class="btn-primary-solid">
+                创建并选 Skill 生成稿件 →
+              </button>
+            </div>
+          </div>
+
+          <!-- 面板 2：纯录音上传 -->
+          <div id="audioIntakePane" class="hidden">
             <label for="newAudioInput" id="newAudioDropzone" class="tactile-dropzone">
               <input
                 id="newAudioInput"
@@ -448,21 +497,21 @@
             </label>
 
             <div id="intakeSwitchWrap" class="intake-mode-switch">
-              <button type="button" id="btnShowPasteMode" class="quiet-switch-link">没有音频文件？改用粘贴文字录入</button>
+              <button type="button" id="btnShowPasteMode" class="quiet-switch-link">没有音频文件？粘贴长会议记录自动提炼要点与选题</button>
             </div>
           </div>
 
-          <!-- 按需切换次面板：无音频时粘贴文字 -->
+          <!-- 按需切换次面板：粘贴长会议记录自动总结拆题 -->
           <div id="pasteIntakePane" class="paste-only-pane hidden">
             <textarea
               id="newPasteTextInput"
               class="studio-textarea"
               rows="6"
-              placeholder="在此粘贴已有的文字稿或会议记录…"
+              placeholder="在此粘贴较长的语音文字稿或会议记录，AI 将自动总结会议要点并拆解多条口播选题…"
             ></textarea>
             <div class="paste-foot">
               <button type="button" id="btnBackToAudioMode" class="capsule-solo-btn">← 返回上传录音</button>
-              <button type="button" id="btnCreateFromPaste" class="btn-primary-solid">总结并归档</button>
+              <button type="button" id="btnCreateFromPaste" class="btn-primary-solid">总结要点并归档</button>
             </div>
           </div>
 
@@ -518,11 +567,11 @@
 
         <!-- 2. 客观内容对开页（Material Split：同一白底实面内左原文、右总结要点，无双重硬黑框） -->
         <section class="editorial-split-sheet" aria-label="录音原文与客观总结">
-          <!-- 左对开：录音转文字 -->
+          <!-- 左对开：录音转文字 / 原始素材 -->
           <div class="split-pane split-pane-left">
             <div class="pane-bar">
               <div class="pane-title-group">
-                <h3>录音转文字</h3>
+                <h3 id="leftPaneHeading">录音转文字</h3>
                 <span id="trCharBadge" class="count-pill">0 字</span>
               </div>
               <div class="capsule-toolbar capsule-toolbar-sm" role="group" aria-label="原文操作">
@@ -755,7 +804,8 @@
 
         <!-- 4. 成片逐字稿阅读面（修正方舟反例：未生成时不张开空大框占屏，有稿件或生成中才展开！） -->
         <div id="draftEmptyHint" class="draft-collapsed-hint">
-          <span>尚未生成逐字稿 — 选择上方语气后点击「生成逐字稿」，同一录音可切换不同语气生成多版稿件对比</span>
+          <span>尚未生成逐字稿 — 选择上方语气后点击「生成逐字稿」，或</span>
+          <button type="button" id="btnCreateManualBlankDraft" class="text-action-btn" style="margin-left:4px;">+ 直接手写 / 粘贴空白成稿</button>
         </div>
 
         <section id="draftSectionBox" class="script-result-sheet hidden" aria-label="成片逐字稿">

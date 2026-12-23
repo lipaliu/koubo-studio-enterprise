@@ -52,6 +52,8 @@
     libSearchTimer: null,
     sidebarCollapsed: false,
     viewMode: "upload",
+    lastIntakeMode: "manuscript",
+    newMsDuty: "流量",
 
     currentRec: null,
     keypoints: [],
@@ -662,7 +664,7 @@
                       <div class="date-hdr-right">
                         ${!dateOpen && dayTopicSum > 0 ? `<span class="topic-cnt-pill">${dayTopicSum} 题</span>` : ""}
                         <span class="date-cnt-badge">${items.length}</span>
-                        <button type="button" class="date-quick-add-btn" data-qadd-date="${esc(dateStr)}" title="往 ${esc(dateStr)} 新增录音">+</button>
+                        <button type="button" class="date-quick-add-btn" data-qadd-date="${esc(dateStr)}" title="往 ${esc(dateStr)} 新建稿件或录音">+</button>
                       </div>
                     </div>
                     ${itemsHtml}
@@ -1262,29 +1264,97 @@
     renderSidebarDateList();
   }
 
-  // ================= 3. 上传录音 -> 转文字 -> 总结与自动重命名 =================
+  // ================= 3. 新建稿件或上传录音 -> 转文字 -> 总结与自动重命名 =================
 
   function setIntakeSubMode(mode) {
+    const isMs = mode === "manuscript";
     const isPaste = mode === "paste";
-    $("#audioIntakePane").classList.toggle("hidden", isPaste);
-    $("#pasteIntakePane").classList.toggle("hidden", !isPaste);
-    $("#intakeHeading").textContent = isPaste ? "粘贴文字稿" : "上传录音";
-    $("#intakeSubhead").textContent = isPaste
-      ? "直接粘贴已有文字记录，自动提炼要点并生成标题归档"
-      : "选好音频文件后自动转文字、提炼要点并生成标题归入左侧日期";
-    if (isPaste) setTimeout(() => $("#newPasteTextInput").focus(), 30);
+    const isAudio = !isMs && !isPaste;
+    if (isMs || isAudio) state.lastIntakeMode = isMs ? "manuscript" : "audio";
+
+    $("#manuscriptIntakePane")?.classList.toggle("hidden", !isMs);
+    $("#audioIntakePane")?.classList.toggle("hidden", !isAudio);
+    $("#pasteIntakePane")?.classList.toggle("hidden", !isPaste);
+
+    $$("#intakePrimaryModeBar .seg-pill").forEach((btn) => {
+      const m = btn.dataset.imode;
+      btn.classList.toggle("active", isMs ? m === "manuscript" : m === "audio");
+    });
+
+    if (isMs) {
+      $("#intakeHeading").textContent = "新建稿件";
+      $("#intakeSubhead").textContent =
+        "无需录音，输入选题想法、参考文案或草稿，归入左侧日期并结合你的语气 Skill 生成逐字稿";
+      setTimeout(() => $("#newMsTitleInput")?.focus(), 30);
+    } else if (isPaste) {
+      $("#intakeHeading").textContent = "粘贴长文字记录";
+      $("#intakeSubhead").textContent = "粘贴会议或语音长文字稿，自动提炼会议要点、口播选题并生成标题归档";
+      setTimeout(() => $("#newPasteTextInput")?.focus(), 30);
+    } else {
+      $("#intakeHeading").textContent = "上传录音";
+      $("#intakeSubhead").textContent = "选好音频文件后自动转文字、提炼要点并生成标题归入左侧日期";
+    }
   }
 
-  function switchToUploadView(prefillDate = "") {
+  function switchToUploadView(prefillDate = "", forceMode = "") {
     state.viewMode = "upload";
     $("#newRecDate").value = prefillDate && /^\d{4}-\d{2}-\d{2}$/.test(prefillDate) ? prefillDate : todayStr();
-    setIntakeSubMode("audio");
+    setIntakeSubMode(forceMode || state.lastIntakeMode || "manuscript");
     $("#teamUsersView").classList.add("hidden");
     $("#libraryView").classList.add("hidden");
     $("#uploadView").classList.remove("hidden");
     $("#recordingView").classList.add("hidden");
     $("#btnCancelUploadView").classList.toggle("hidden", !state.currentRec);
     renderSidebarDateList();
+  }
+
+  async function handleCreateManuscript({ saveAsDraft = false } = {}) {
+    const title = ($("#newMsTitleInput")?.value || "").trim();
+    const content = ($("#newMsContentInput")?.value || "").trim();
+    if (!title && !content) {
+      toast("请填写选题标题，或输入想法 / 参考素材内容");
+      $("#newMsTitleInput")?.focus();
+      return;
+    }
+    if (saveAsDraft && countChars(content || title) < 8) {
+      toast("直接存为逐字稿时，请在下方文本框输入完整的稿件内容");
+      $("#newMsContentInput")?.focus();
+      return;
+    }
+
+    const btnMain = $("#btnMsCreateAndWrite");
+    const btnSub = $("#btnMsSaveAsDraft");
+    btnMain.disabled = true;
+    btnSub.disabled = true;
+    try {
+      const res = await api("/api/workbench/recordings/create-manuscript", {
+        method: "POST",
+        json: {
+          date: $("#newRecDate").value || todayStr(),
+          title,
+          content,
+          duty: state.newMsDuty || "流量",
+          saveAsDraft,
+        },
+      });
+      const rec = res.recording;
+      upsertSidebarRecordingMeta(rec, saveAsDraft ? 1 : 0, 1);
+      $("#newMsTitleInput").value = "";
+      $("#newMsContentInput").value = "";
+      await selectRecording(rec.id);
+      if (saveAsDraft) {
+        toast("已保存为逐字稿并归入左侧日期");
+        $("#draftSectionBox")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else {
+        toast("已创建稿件选题，请选择语气 Skill 一键生成逐字稿");
+        document.querySelector(".tone-studio-dock")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btnMain.disabled = false;
+      btnSub.disabled = false;
+    }
   }
 
   async function handleNewAudioFiles(fileList) {
@@ -1447,6 +1517,10 @@
   function renderObjectiveBoxes() {
     const r = state.currentRec;
     if (!r) return;
+    const isMs = r.source_type === "manuscript" || r.orig_filename === "直接建稿";
+    const leftHdr = $("#leftPaneHeading");
+    if (leftHdr) leftHdr.textContent = isMs ? "原始素材 / 想法" : "录音转文字";
+    $("#recTranscriptInput").placeholder = isMs ? "记录你的原始想法、命题素材或参考文案…" : "录音转写文字…";
     $("#recTranscriptInput").value = r.raw_transcript || "";
     $("#trCharBadge").textContent = `${(r.char_count || countChars(r.raw_transcript)).toLocaleString()} 字`;
     const sumEl = $("#recSummaryInput");
@@ -2732,6 +2806,43 @@
     drop.addEventListener("drop", (e) => {
       if (e.dataTransfer?.files?.length) handleNewAudioFiles(e.dataTransfer.files);
     });
+    $$("#intakePrimaryModeBar .seg-pill").forEach((btn) => {
+      btn.addEventListener("click", () => setIntakeSubMode(btn.dataset.imode || "manuscript"));
+    });
+    $$("#newMsDutyBar .ms-duty-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.newMsDuty = btn.dataset.msduty || "流量";
+        $$("#newMsDutyBar .ms-duty-pill").forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+    $("#btnMsCreateAndWrite")?.addEventListener("click", () => handleCreateManuscript({ saveAsDraft: false }));
+    $("#btnMsSaveAsDraft")?.addEventListener("click", () => handleCreateManuscript({ saveAsDraft: true }));
+
+    $("#btnCreateManualBlankDraft")?.addEventListener("click", async () => {
+      if (!state.currentRec) return;
+      try {
+        const res = await api(`/api/workbench/recordings/${state.currentRec.id}/manual-draft`, {
+          method: "POST",
+          json: { title: state.currentRec.title, bodyText: "" },
+        });
+        if (res.draft) {
+          state.recDrafts.unshift(res.draft);
+          state.activeDraftId = res.draft.id;
+          upsertSidebarRecordingMeta(state.currentRec, state.recDrafts.length);
+          renderDraftsPanel();
+          setTimeout(() => {
+            const ed = $("#draftEditorBody");
+            if (ed) {
+              ed.focus();
+              ed.select();
+            }
+          }, 40);
+        }
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+
     $("#btnShowPasteMode").addEventListener("click", () => setIntakeSubMode("paste"));
     $("#btnBackToAudioMode").addEventListener("click", () => setIntakeSubMode("audio"));
     $("#btnCreateFromPaste").addEventListener("click", handleCreateFromPastedText);

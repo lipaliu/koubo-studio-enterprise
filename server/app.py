@@ -861,6 +861,172 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_d})
                 return
 
+            if path == "/api/workbench/recordings/create-manuscript":
+                body = self._read_json()
+                raw_title = re.sub(r"\s+", " ", (body.get("title") or "").strip())
+                raw_content = (body.get("content") or "").strip()
+                if not raw_title and not raw_content:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请输入稿件选题标题或想法/参考素材"})
+                    return
+
+                date_str = (body.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
+                duty_in = (body.get("duty") or "流量").strip()
+                duty_val = duty_in if duty_in in ("流量", "人设", "变现") else "流量"
+                save_as_draft = bool(body.get("saveAsDraft"))
+
+                if raw_title:
+                    clean_topic_title = re.sub(r"^\d{8}\s*[-—·]\s*", "", raw_title).strip()[:64] or raw_title[:64]
+                else:
+                    first_ln = next((ln.strip() for ln in raw_content.splitlines() if ln.strip()), "新建稿件")
+                    first_clause = re.split(r"[。！？!?；;\n]", first_ln)[0].strip()
+                    clean_topic_title = (first_clause[:36] if len(first_clause) >= 4 else first_ln[:36]) or "新建稿件"
+
+                dated_title = format_dated_recording_title(clean_topic_title, date_str)
+                effective_text = raw_content if raw_content else clean_topic_title
+                char_cnt = len(re.sub(r"\s+", "", effective_text))
+                summary_str = (
+                    raw_content[:220] + ("…" if len(raw_content) > 220 else "")
+                    if raw_content
+                    else f"直接命题建稿：{clean_topic_title}"
+                )
+                kp_events = [
+                    {
+                        "id": "kp_1",
+                        "title": clean_topic_title,
+                        "detail": raw_content[:260] if raw_content else "围绕该选题结合个人语气 Skill 直接生成逐字稿",
+                    }
+                ]
+
+                with get_conn() as conn:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO recordings(
+                            workspace_id, date, title, orig_filename, source_type,
+                            audio_rel_path, duration_label, speaker_hint, raw_transcript,
+                            attributed_transcript, speakers_json, summary, events_json,
+                            key_facts, char_count, asr_engine_used, created_at
+                        ) VALUES(?, ?, ?, '直接建稿', 'manuscript', '', '', '', ?, '', '[]', ?, ?, '', ?, 'direct_draft', ?)
+                        """,
+                        (
+                            ws,
+                            date_str,
+                            dated_title,
+                            effective_text,
+                            summary_str,
+                            json.dumps(kp_events, ensure_ascii=False),
+                            char_cnt,
+                            now_str(),
+                        ),
+                    )
+                    rid = int(cur.lastrowid)
+
+                    tcur = conn.execute(
+                        """
+                        INSERT INTO topics(
+                            workspace_id, recording_id, date, code, duty, priority, formula,
+                            title, hook_3s, who_resonates, takeaway, quotes_json,
+                            source_anchor, format_rec, status, created_at
+                        ) VALUES(?, ?, ?, '选题 01', ?, 'S', '直接建稿', ?, '', '', ?, '[]', '手动新建稿件', '45-60秒口播', ?, ?)
+                        """,
+                        (
+                            ws,
+                            rid,
+                            date_str,
+                            duty_val,
+                            clean_topic_title,
+                            raw_content[:280] if raw_content else clean_topic_title,
+                            "drafted" if save_as_draft else "candidate",
+                            now_str(),
+                        ),
+                    )
+                    tid = int(tcur.lastrowid)
+
+                    draft_cnt = 0
+                    if save_as_draft:
+                        lint_res = lint_script(effective_text)
+                        conn.execute(
+                            """
+                            INSERT INTO drafts(
+                                workspace_id, recording_id, topic_id, date, duty, title, version,
+                                gene_label, gene_ids_json, alt_hooks_json, body_text,
+                                char_count, est_seconds, lint_hard_json, lint_warn_json,
+                                auto_refined, refine_log, broll_pack_md, user_note,
+                                revise_instruction, model_used, length_mode, engine_label, elapsed_ms, created_at
+                            ) VALUES(?, ?, ?, ?, ?, ?, 1, '手动建稿', '[]', '[]', ?, ?, ?, ?, ?, 0, '', '', '', '', 'manual', 'short_300_500', '手动建稿', 0, ?)
+                            """,
+                            (
+                                ws,
+                                rid,
+                                tid,
+                                date_str,
+                                duty_val,
+                                clean_topic_title,
+                                effective_text,
+                                lint_res["charCount"],
+                                lint_res["estSeconds"],
+                                json.dumps(lint_res["hard"], ensure_ascii=False),
+                                json.dumps(lint_res["warn"], ensure_ascii=False),
+                                now_str(),
+                            ),
+                        )
+                        draft_cnt = 1
+
+                    rrow = conn.execute("SELECT * FROM recordings WHERE id = ?", (rid,)).fetchone()
+                    rec_d = serialize_workbench_recording(rrow)
+                    rec_d["draft_count"] = draft_cnt
+                    rec_d["topic_count"] = 1
+
+                self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec_d})
+                return
+
+            m_rec_mdraft = re.match(r"^/api/workbench/recordings/(\d+)/manual-draft$", path)
+            if m_rec_mdraft:
+                rid = int(m_rec_mdraft.group(1))
+                body = self._read_json()
+                body_txt = (body.get("bodyText") or "").strip() or "（在此直接输入或粘贴你的口播逐字稿…）"
+                with get_conn() as conn:
+                    rrow = conn.execute(
+                        "SELECT * FROM recordings WHERE id = ? AND workspace_id = ?",
+                        (rid, ws),
+                    ).fetchone()
+                    if not rrow:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "未找到该条目"})
+                        return
+                    vrow = conn.execute(
+                        "SELECT COALESCE(MAX(version), 0) AS mv FROM drafts WHERE workspace_id = ? AND recording_id = ?",
+                        (ws, rid),
+                    ).fetchone()
+                    ver = int(vrow["mv"] or 0) + 1
+                    lint_res = lint_script(body_txt)
+                    d_title = (body.get("title") or rrow["title"] or "口播逐字稿").strip()
+                    cur = conn.execute(
+                        """
+                        INSERT INTO drafts(
+                            workspace_id, recording_id, topic_id, date, duty, title, version,
+                            gene_label, gene_ids_json, alt_hooks_json, body_text,
+                            char_count, est_seconds, lint_hard_json, lint_warn_json,
+                            auto_refined, refine_log, broll_pack_md, user_note,
+                            revise_instruction, model_used, length_mode, engine_label, elapsed_ms, created_at
+                        ) VALUES(?, ?, NULL, ?, '逐字稿', ?, ?, '手动撰写', '[]', '[]', ?, ?, ?, ?, ?, 0, '', '', '', '', 'manual', 'short_300_500', '手动撰写', 0, ?)
+                        """,
+                        (
+                            ws,
+                            rid,
+                            rrow["date"] or datetime.now().strftime("%Y-%m-%d"),
+                            d_title,
+                            ver,
+                            body_txt,
+                            lint_res["charCount"],
+                            lint_res["estSeconds"],
+                            json.dumps(lint_res["hard"], ensure_ascii=False),
+                            json.dumps(lint_res["warn"], ensure_ascii=False),
+                            now_str(),
+                        ),
+                    )
+                    saved = conn.execute("SELECT * FROM drafts WHERE id = ?", (cur.lastrowid,)).fetchone()
+                self._send_json(HTTPStatus.OK, {"ok": True, "draft": serialize_draft_row(saved)})
+                return
+
             m_rec_sum = re.match(r"^/api/workbench/recordings/(\d+)/summarize$", path)
             if m_rec_sum:
                 rid = int(m_rec_sum.group(1))
