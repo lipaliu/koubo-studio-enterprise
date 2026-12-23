@@ -261,18 +261,35 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT NOT NULL DEFAULT ''")
 
         # Ensure founder accounts (刘量子 / matisseliu) always hold admin role
+        founder_ws = user_to_workspace_id("刘量子")
         conn.execute(
             """
             UPDATE users
-            SET role = 'admin', status = 'active'
+            SET role = 'admin', status = 'active', display_name = '刘量子', workspace_id = ?
             WHERE LOWER(username) IN ('刘量子', 'matisseliu', 'matisse', '刘畅', '畅总')
-            """
+            """,
+            (founder_ws,),
         )
+
+        # Merge historical duplicate founder alias rows (e.g. @刘量子 + @matisseliu) into 1 single founder account
+        founder_rows = conn.execute(
+            """
+            SELECT id, username FROM users
+            WHERE workspace_id = ? OR LOWER(username) IN ('刘量子', 'matisseliu', 'matisse', '刘畅', '畅总')
+            ORDER BY CASE WHEN LOWER(username) = 'matisseliu' THEN 0 ELSE 1 END, id DESC
+            """,
+            (founder_ws,),
+        ).fetchall()
+        if len(founder_rows) > 1:
+            keep_id = int(founder_rows[0]["id"])
+            for dup in founder_rows[1:]:
+                dup_id = int(dup["id"])
+                conn.execute("UPDATE auth_sessions SET user_id = ? WHERE user_id = ?", (keep_id, dup_id))
+                conn.execute("DELETE FROM users WHERE id = ?", (dup_id,))
 
         # Bootstrap default founder admin account if users table is completely empty on fresh deploy
         total_users = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
         if int(total_users or 0) == 0:
-            founder_ws = user_to_workspace_id("刘量子")
             init_pw = os.environ.get("KOUBO_INIT_ADMIN_PASSWORD", "123456")
             conn.execute(
                 """
@@ -523,6 +540,12 @@ def login_or_register_user(username: str, password: str, mode: str = "login") ->
 
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_name,)).fetchone()
+        if not row and is_liuliangzi_alias(clean_name):
+            founder_ws = user_to_workspace_id("刘量子")
+            row = conn.execute(
+                "SELECT * FROM users WHERE workspace_id = ? ORDER BY id ASC LIMIT 1",
+                (founder_ws,),
+            ).fetchone()
         if not row:
             raise ValueError("该账号尚未开通，请联系管理员在后台发放账号")
 
@@ -644,6 +667,10 @@ def admin_create_team_user(
         ex = conn.execute("SELECT id FROM users WHERE username = ?", (clean_uname,)).fetchone()
         if ex:
             raise ValueError(f"账号「{clean_uname}」已存在，请勿重复开通")
+        if is_liuliangzi_alias(clean_uname):
+            ex_founder = conn.execute("SELECT username FROM users WHERE workspace_id = ? LIMIT 1", (ws,)).fetchone()
+            if ex_founder:
+                raise ValueError(f"该名称与创始人主账号（@{ex_founder['username']}）同属一人，无需重复开通")
         cur = conn.execute(
             """
             INSERT INTO users(username, display_name, password_hash, workspace_id, role, department, status, last_login_at, created_at)

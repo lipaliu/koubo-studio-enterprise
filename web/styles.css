@@ -1483,6 +1483,7 @@ body {
   font-size: 12px;
   font-weight: 650;
   color: var(--ink-2);
+  white-space: nowrap;
   border-bottom: 1px solid var(--line-subtle);
 }
 
